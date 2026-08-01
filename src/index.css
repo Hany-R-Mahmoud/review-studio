@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
 :root {
+  color-scheme: light;
   --canvas: #fafafa;
   --surface: #ffffff;
   --surface-inset: #f5f5f5;
@@ -18,9 +19,15 @@
   --lane-maintain: #de1d8d;
   --lane-protect: #bc4c00;
   --lane-ready: #1a7f37;
+  --workspace-bar: rgb(250 250 250 / 92%);
   --overlay: rgb(23 23 23 / 48%);
   --ring: 0 0 0 1px rgb(0 0 0 / 8%);
   --ring-raised: 0 0 0 1px rgb(0 0 0 / 8%), 0 2px 2px rgb(0 0 0 / 4%), 0 8px 18px -12px rgb(0 0 0 / 20%);
+  --status-success-bg: #edf7ef;
+  --status-info-bg: #eef6ff;
+  --status-warning-bg: #fff6e6;
+  --status-danger-bg: #fff0f0;
+  --status-gated-bg: #f6f0fc;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -38,6 +45,36 @@
   --text-secondary: var(--body);
   --text-sm: 0.8125rem;
   --text-xs: 0.6875rem;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #09090b;
+  --surface: #111113;
+  --surface-inset: #18181b;
+  --ink: #f4f4f5;
+  --body: #d4d4d8;
+  --muted: #a1a1aa;
+  --disabled: #71717a;
+  --hairline: #27272a;
+  --focus: #60a5fa;
+  --danger: #fca5a5;
+  --success: #86efac;
+  --warning: #fcd34d;
+  --lane-change: #c4b5fd;
+  --lane-quality: #93c5fd;
+  --lane-maintain: #f9a8d4;
+  --lane-protect: #fdba74;
+  --lane-ready: #86efac;
+  --workspace-bar: rgb(17 17 19 / 94%);
+  --overlay: rgb(0 0 0 / 68%);
+  --ring: 0 0 0 1px rgb(255 255 255 / 12%);
+  --ring-raised: 0 0 0 1px rgb(255 255 255 / 12%), 0 2px 2px rgb(0 0 0 / 24%), 0 10px 22px -12px rgb(0 0 0 / 70%);
+  --status-success-bg: #12301f;
+  --status-info-bg: #10243d;
+  --status-warning-bg: #3b270c;
+  --status-danger-bg: #3d1616;
+  --status-gated-bg: #28133e;
 }
 
 * {
@@ -299,7 +336,7 @@ kbd {
 
 .workspace-bar {
   align-items: center;
-  background: rgb(250 250 250 / 92%);
+  background: var(--workspace-bar);
   block-size: 56px;
   box-shadow: 0 1px 0 var(--hairline);
   display: flex;
@@ -371,6 +408,13 @@ kbd {
   min-block-size: 34px;
   padding-inline: var(--space-3);
   transition: background 140ms ease, color 140ms ease, transform 140ms ease;
+}
+
+/* Keep mobile-only controls out of the desktop shell; the shared button rule
+   otherwise gives them an inline layout before the responsive override. */
+.navigation-rail__close,
+.mobile-only {
+  display: none;
 }
 
 .button svg,
@@ -470,23 +514,23 @@ kbd {
 
 .status-badge--success,
 .capability-badge--success {
-  background: #edf7ef;
+  background: var(--status-success-bg);
   color: var(--success);
 }
 
 .status-badge--info {
-  background: #eef6ff;
+  background: var(--status-info-bg);
   color: var(--lane-quality);
 }
 
 .status-badge--warning,
 .capability-badge--warning {
-  background: #fff6e6;
+  background: var(--status-warning-bg);
   color: var(--warning);
 }
 
 .status-badge--danger {
-  background: #fff0f0;
+  background: var(--status-danger-bg);
   color: var(--danger);
 }
 
@@ -497,7 +541,7 @@ kbd {
 }
 
 .capability-badge--gated {
-  background: #f6f0fc;
+  background: var(--status-gated-bg);
   color: var(--lane-change);
 }
 

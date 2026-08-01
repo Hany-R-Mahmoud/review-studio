@@ -4,7 +4,17 @@ import type { ActionDefinition, Job, Workspace } from '../types';
 import { JobDock } from './JobDock';
 import { NavigationRail } from './NavigationRail';
 import { QuickActionDialog } from './QuickActionDialog';
-import { WorkspaceBar } from './WorkspaceBar';
+import { WorkspaceBar, type Theme } from './WorkspaceBar';
+
+const THEME_STORAGE_KEY = 'open-pr.theme';
+
+function initialTheme(): Theme {
+  try {
+    return window.localStorage.getItem(THEME_STORAGE_KEY) === 'dark' ? 'dark' : 'light';
+  } catch {
+    return 'light';
+  }
+}
 
 interface AppShellProps {
   workspace: Workspace | null;
@@ -34,7 +44,17 @@ export function AppShell({
   const [jobsOpen, setJobsOpen] = useState(false);
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [theme, setTheme] = useState<Theme>(initialTheme);
   const activeJobs = jobs.filter((job) => job.status === 'running' || job.status === 'queued');
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // A blocked storage context should not prevent theme switching for this session.
+    }
+  }, [theme]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -70,6 +90,8 @@ export function AppShell({
           onOpenJobDock={() => setJobsOpen(true)}
           onRefresh={onRefreshWorkspace}
           onSearch={() => setSearchOpen(true)}
+          theme={theme}
+          onToggleTheme={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')}
         />
         <main id="main-content" tabIndex={-1}>
           {error && (

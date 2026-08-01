@@ -1,6 +1,8 @@
-import { GitBranch, Menu, RefreshCw, Search, TerminalSquare } from 'lucide-react';
+import { GitBranch, Menu, Moon, RefreshCw, Search, Sun, TerminalSquare } from 'lucide-react';
 import { useState } from 'react';
 import type { Job, Workspace } from '../types';
+
+export type Theme = 'light' | 'dark';
 
 interface WorkspaceBarProps {
   workspace: Workspace | null;
@@ -9,6 +11,8 @@ interface WorkspaceBarProps {
   onOpenJobDock: () => void;
   onRefresh: () => Promise<void>;
   onSearch: () => void;
+  theme: Theme;
+  onToggleTheme: () => void;
 }
 
 export function WorkspaceBar({
@@ -18,6 +22,8 @@ export function WorkspaceBar({
   onOpenJobDock,
   onRefresh,
   onSearch,
+  theme,
+  onToggleTheme,
 }: WorkspaceBarProps) {
   const [refreshing, setRefreshing] = useState(false);
   const refresh = async () => {
@@ -49,6 +55,15 @@ export function WorkspaceBar({
       <div className="workspace-bar__actions">
         <button className="button button--quiet search-trigger" onClick={onSearch}>
           <Search aria-hidden="true" /> Search actions <kbd>⌘K</kbd>
+        </button>
+        <button
+          className="icon-button theme-toggle"
+          onClick={onToggleTheme}
+          aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+          aria-pressed={theme === 'dark'}
+          title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+        >
+          {theme === 'dark' ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
         </button>
         <button className="icon-button" onClick={() => void refresh()} disabled={refreshing} aria-label="Refresh workspace">
           <RefreshCw aria-hidden="true" className={refreshing ? 'spin' : undefined} />
