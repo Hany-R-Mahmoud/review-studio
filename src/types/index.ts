@@ -1,0 +1,245 @@
+export type ActionReadWriteClass = 'read_only' | 'external_write' | 'local_write';
+
+export type JobStatus =
+  | 'queued'
+  | 'running'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+  | 'blocked'
+  | 'unknown'
+  | 'stale';
+
+export type HandlerAvailability = 'ready' | 'missing_prereq' | 'unconfigured_live' | 'demo_only';
+
+export interface Workspace {
+  id: string;
+  pathHash: string;
+  displayPath: string;
+  repositoryRoot: string;
+  repositoryName: string;
+  branch: string;
+  revision: string;
+  shortRevision: string;
+  dirty: boolean;
+  isGit: boolean;
+  lastOpened: string;
+  manifests: string[];
+  handlerAvailability: Record<string, HandlerAvailability>;
+}
+
+export interface ActionDefinition {
+  id: string;
+  moduleId: string;
+  packName: string;
+  lane: 'change_intelligence' | 'quality_evidence' | 'maintainability' | 'protection_ops' | 'readiness';
+  title: string;
+  purpose: string;
+  scope: string;
+  readWriteClass: ActionReadWriteClass;
+  prerequisites: string[];
+  expectedOutputs: string[];
+  handlerAvailable: boolean;
+  handlerStatus: HandlerAvailability;
+  defaultOptions: Record<string, unknown>;
+  optionsSchema?: Record<string, unknown>;
+}
+
+export interface Job {
+  id: string;
+  workspaceId: string;
+  actionId: string;
+  predecessorId?: string;
+  idempotencyKey?: string;
+  status: JobStatus;
+  progress: number;
+  phase: string;
+  input: Record<string, unknown>;
+  repositoryState: {
+    branch: string;
+    revision: string;
+    dirty: boolean;
+    worktreeDigest: string;
+  };
+  handlerVersion: string;
+  demo: boolean;
+  queuedAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+  exitCode?: number;
+  errorCode?: string;
+  errorMessage?: string;
+  summary?: Record<string, unknown>;
+  outputTruncated?: boolean;
+}
+
+export interface JobEvent {
+  jobId: string;
+  sequence: number;
+  timestamp: string;
+  type: 'progress' | 'stdout' | 'stderr' | 'warning' | 'finding' | 'artifact' | 'status' | 'heartbeat';
+  level: 'debug' | 'info' | 'warning' | 'error';
+  progress?: number;
+  message: string;
+  data?: Record<string, unknown>;
+}
+
+export interface Finding {
+  id: string;
+  jobId: string;
+  key: string;
+  severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
+  category: string;
+  title: string;
+  explanation: string;
+  evidence: {
+    file?: string;
+    line?: number;
+    endLine?: number;
+    codeSnippet?: string;
+    hunk?: string;
+    symbol?: string;
+    [key: string]: unknown;
+  };
+  confidence: 'verified' | 'inferred' | 'unknown';
+  verificationState: 'verified' | 'unverified' | 'dismissed';
+  impact: string;
+  recommendation: string;
+  provenance: {
+    tool: string;
+    ruleId?: string;
+    demo?: boolean;
+  };
+  status: 'open' | 'resolved' | 'dismissed';
+}
+
+export type VisualizationKind =
+  | 'diff'
+  | 'heatmap'
+  | 'dependency_graph'
+  | 'related_code_graph'
+  | 'coverage_overlay'
+  | 'treemap'
+  | 'security_map'
+  | 'timeline'
+  | 'table'
+  | 'metrics';
+
+export interface VisualizationData {
+  id: string;
+  jobId: string;
+  kind: VisualizationKind;
+  title: string;
+  schemaVersion: number;
+  data: Record<string, unknown>;
+  sourceFindingIds?: string[];
+  generatedAt: string;
+}
+
+export interface Artifact {
+  id: string;
+  jobId: string;
+  name: string;
+  mediaType: string;
+  format: 'json' | 'markdown' | 'html';
+  sizeBytes: number;
+  sha256: string;
+  storagePath: string;
+  provenance: string;
+  incomplete: boolean;
+  createdAt: string;
+}
+
+export interface CommentDraft {
+  id: string;
+  sessionRef: string;
+  targetPath: string;
+  side: 'LEFT' | 'RIGHT';
+  line: number;
+  endLine?: number;
+  body: string;
+  sourceFindingId?: string;
+  verificationState: 'verified' | 'unverified';
+  selected: boolean;
+  status: 'draft' | 'submitted' | 'outdated';
+  remoteId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReviewSession {
+  id: string;
+  workspaceId: string;
+  sourceKind: 'local_git' | 'github_pr';
+  sourceReference: string;
+  baseBranch: string;
+  headBranch: string;
+  baseRevision: string;
+  headRevision: string;
+  riskFactors: Array<{ name: string; level: 'low' | 'medium' | 'high'; description: string }>;
+  summaryDraft: string;
+  checklist: Array<{ id: string; label: string; completed: boolean; required: boolean }>;
+  comments: CommentDraft[];
+  status: 'active' | 'submitted' | 'archived';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReviewSubmissionPreview {
+  repositoryOwner: string;
+  repositoryName: string;
+  prNumber: number;
+  baseRevision: string;
+  headRevision: string;
+  event: 'COMMENT' | 'REQUEST_CHANGES' | 'APPROVE';
+  selectedCommentsCount: number;
+  comments: CommentDraft[];
+  summary: string;
+  credentialSource: string;
+  adapterConfigured: boolean;
+}
+
+export interface VerificationReceipt {
+  id: string;
+  workspaceId: string;
+  repositoryState: Record<string, unknown>;
+  selectedChecks: string[];
+  status: 'passed' | 'failed' | 'gaps_found';
+  gaps: string[];
+  reportArtifactId?: string;
+  createdAt: string;
+}
+
+export interface ReleaseEvaluation {
+  id: string;
+  workspaceId: string;
+  policyDigest: string;
+  repositoryState: Record<string, unknown>;
+  overallStatus: 'ready' | 'blocked' | 'unknown';
+  gates: Array<{ name: string; passed: boolean; details: string }>;
+  gaps: string[];
+  createdAt: string;
+}
+
+export interface Settings {
+  storagePath: string;
+  retentionDays: number;
+  maxJobsToKeep: number;
+  concurrencyLimit: number;
+  theme: 'light' | 'dark' | 'system';
+  githubAdapterConfigured: boolean;
+  githubAccount?: string;
+  aiProvider: 'none' | 'ollama' | 'openai';
+  aiEndpoint?: string;
+  telemetryEnabled: boolean;
+}
+
+export interface APIErrorResponse {
+  error: {
+    code: string;
+    message: string;
+    details?: Record<string, unknown>;
+    retryable?: boolean;
+    correlationId: string;
+  };
+}
