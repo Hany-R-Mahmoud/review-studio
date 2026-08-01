@@ -1,7 +1,8 @@
-import { ArrowRight, GitBranch, Play, RefreshCw } from 'lucide-react';
+import { ArrowRight, Eye, GitBranch, Play, RefreshCw } from 'lucide-react';
 import { PACKS, actionsForPack, type LaneKey } from '../app/packCatalog';
+import { api } from '../api/client';
 import { StatusBadge } from '../design-system/StatusBadge';
-import type { ActionDefinition, Job, Workspace } from '../types';
+import type { ActionDefinition, AIContextPreview, Job, Workspace } from '../types';
 import { useState } from 'react';
 
 interface OverviewProps {
@@ -55,9 +56,24 @@ export function Overview({
   onSelectJob,
 }: OverviewProps) {
   const [aiEnabled, setAiEnabled] = useState(false);
+  const [aiPreview, setAiPreview] = useState<AIContextPreview | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const readyActions = actions.filter((action) => action.handlerAvailable);
   const gatedActions = actions.length - readyActions.length;
   const recentJobs = jobs.slice(0, 5);
+  const previewFullReview = async () => {
+    setPreviewBusy(true);
+    setPreviewError(null);
+    try {
+      setAiPreview(await api.previewAIContext('review.run_full', { baseBranch: 'main' }));
+    } catch (error: unknown) {
+      setAiPreview(null);
+      setPreviewError(error instanceof Error ? error.message : 'AI context preview failed.');
+    } finally {
+      setPreviewBusy(false);
+    }
+  };
 
   return (
     <div className="overview-stack">
@@ -73,14 +89,20 @@ export function Overview({
         <div className="repo-hero__actions">
           <button
             className="button button--primary"
-            onClick={() => onRunAction('review.run_full', { baseBranch: 'main', aiEnabled })}
+            disabled={aiEnabled && !aiPreview}
+            onClick={() => onRunAction('review.run_full', {
+              baseBranch: 'main',
+              aiEnabled,
+              ...(aiEnabled && aiPreview ? { aiContextDigest: aiPreview.contextDigest } : {}),
+            })}
           >
-            <Play aria-hidden="true" /> Run full review
+            <Play aria-hidden="true" /> {aiEnabled && !aiPreview ? 'Preview AI context first' : 'Run full review'}
           </button>
           <label className="action-input action-input--check overview-ai-toggle">
             <span>Optional AI enhancement</span>
-            <input type="checkbox" checked={aiEnabled} onChange={(event) => setAiEnabled(event.target.checked)} />
+            <input type="checkbox" checked={aiEnabled} onChange={(event) => { setAiEnabled(event.target.checked); setAiPreview(null); setPreviewError(null); }} />
           </label>
+          {aiEnabled && <button className="button" disabled={previewBusy} onClick={() => void previewFullReview()}><Eye aria-hidden="true" />{previewBusy ? 'Building preview…' : aiPreview ? 'Refresh AI preview' : 'Preview AI context'}</button>}
           <button className="button button--primary" onClick={() => onRunAction('workspace.inspect')}>
             <Play aria-hidden="true" /> Inspect workspace
           </button>
@@ -88,6 +110,8 @@ export function Overview({
             <RefreshCw aria-hidden="true" /> Check Git status
           </button>
         </div>
+        {previewError && <p className="availability-note" role="alert">{previewError}</p>}
+        {aiEnabled && aiPreview && <div className="overview-ai-preview"><strong>Remote context ready</strong><span>{aiPreview.files.length} files · {aiPreview.byteCount.toLocaleString()} bytes · ~{aiPreview.estimatedInputTokens.toLocaleString()} tokens</span><span className="mono">{aiPreview.providerKind ?? 'No provider'} · {aiPreview.model ?? 'No model'} · {aiPreview.contextDigest.slice(0, 12)}</span></div>}
         <dl className="repo-facts">
           <div>
             <dt>Branch</dt>

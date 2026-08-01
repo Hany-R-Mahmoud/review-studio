@@ -2,8 +2,9 @@
 
 import ast
 import re
+import tomllib
 from pathlib import Path
-from typing import Final
+from typing import Final, cast
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -11,15 +12,7 @@ from open_pr.handlers.common import complete_action, make_finding
 from open_pr.handlers.context import FileEvidence, evidence_for
 from open_pr.handlers.models import ActionRequest, AnalysisDetails, FindingDetails, HandlerOutcome
 from open_pr.schemas import JsonValue
-
-EXPORT_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"\bexport\s+(?:async\s+)?(?:function|class|const|let)\s+([A-Za-z_$][\w$]*)"
-)
-TYPE_ESCAPE_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
-    ("Explicit any", re.compile(r"\bany\b")),
-    ("Type assertion", re.compile(r"\bas\s+(?:unknown|[A-Z][\w.$<>]*)")),
-    ("Type suppression", re.compile(r"@ts-(?:ignore|expect-error)|#\s*type:\s*ignore")),
-)
+from open_pr.ts_analysis import analyze_typescript
 
 
 def _package_dependencies(files: tuple[FileEvidence, ...]) -> tuple[tuple[str, str], ...]:
@@ -41,16 +34,51 @@ def _package_dependencies(files: tuple[FileEvidence, ...]) -> tuple[tuple[str, s
     return tuple(sorted(dependencies))
 
 
+def _python_dependencies(files: tuple[FileEvidence, ...]) -> tuple[tuple[str, str], ...]:
+    """Inventory declared Python coordinates without resolving or contacting an index."""
+    pyproject = next((item for item in files if item.path == "pyproject.toml"), None)
+    if pyproject is None:
+        return ()
+    try:
+        payload = cast("dict[str, object]", tomllib.loads(pyproject.content))
+    except tomllib.TOMLDecodeError:
+        return ()
+    project = payload.get("project")
+    declarations: list[str] = []
+    if isinstance(project, dict):
+        project_values = cast("dict[str, object]", project)
+        direct = project_values.get("dependencies")
+        if isinstance(direct, list):
+            direct_values = cast("list[object]", direct)
+            declarations.extend(item for item in direct_values if isinstance(item, str))
+    groups = payload.get("dependency-groups")
+    if isinstance(groups, dict):
+        group_values = cast("dict[str, object]", groups)
+        for values in group_values.values():
+            if isinstance(values, list):
+                dependency_values = cast("list[object]", values)
+                declarations.extend(item for item in dependency_values if isinstance(item, str))
+    normalized: list[tuple[str, str]] = []
+    for declaration in declarations:
+        name = re.split(r"[<>=!~\s\[]", declaration, maxsplit=1)[0]
+        normalized.append((name, declaration))
+    return tuple(sorted(normalized))
+
+
+def _all_dependencies(files: tuple[FileEvidence, ...]) -> tuple[tuple[str, str], ...]:
+    """Combine JavaScript and Python manifest coordinates."""
+    return tuple(dict.fromkeys((*_package_dependencies(files), *_python_dependencies(files))))
+
+
 def scan_dead_code(request: ActionRequest) -> HandlerOutcome:
-    """Find conservative single-reference TypeScript export candidates."""
+    """Find conservative single-reference compiler-parsed export candidates."""
     evidence = evidence_for(request)
-    corpus = "\n".join(item.content for item in evidence.source_files)
-    candidates: list[tuple[str, str]] = []
-    for item in evidence.source_files:
-        for match in EXPORT_PATTERN.finditer(item.content):
-            name = match.group(1)
-            if len(re.findall(rf"\b{re.escape(name)}\b", corpus)) == 1:
-                candidates.append((item.path, name))
+    typescript = analyze_typescript(evidence)
+    candidates = [
+        (symbol.path, symbol.name, symbol.line)
+        for symbol in typescript.symbols
+        if symbol.exported and symbol.references == 1
+    ]
     findings = tuple(
         make_finding(
             request.action_id,
@@ -65,18 +93,33 @@ def scan_dead_code(request: ActionRequest) -> HandlerOutcome:
                 severity="low",
                 confidence="inferred",
                 recommendation="Confirm dynamic and external consumers before removing it.",
+                line=line,
+                symbol=name,
             ),
         )
-        for path, name in candidates[:100]
+        for path, name, line in candidates[:100]
+    )
+    outputs = (
+        (f"TypeScript AST unavailable: {typescript.reason}",)
+        if not typescript.available and typescript.reason is not None
+        else ()
     )
     return complete_action(
         request,
         evidence,
         AnalysisDetails(
-            overview=f"Scanned {len(evidence.source_files)} files for conservative unused exports.",
-            metrics={"sourceFiles": len(evidence.source_files), "candidates": len(findings)},
+            overview=(
+                f"Scanned {len(typescript.symbols)} compiler-parsed symbols for unused exports."
+            ),
+            metrics={
+                "sourceFiles": len(evidence.source_files),
+                "symbols": len(typescript.symbols),
+                "candidates": len(findings),
+                "typescriptAstAvailable": typescript.available,
+            },
             findings=findings,
-            sources=("bounded source reference index",),
+            outputs=outputs,
+            sources=("TypeScript compiler AST reference index",),
             completeness="partial",
         ),
     )
@@ -85,7 +128,7 @@ def scan_dead_code(request: ActionRequest) -> HandlerOutcome:
 def audit_vulnerabilities(request: ActionRequest) -> HandlerOutcome:
     """Inventory dependency coordinates without making unsupported safety claims."""
     evidence = evidence_for(request)
-    dependencies = _package_dependencies(evidence.files)
+    dependencies = _all_dependencies(evidence.files)
     lockfiles = tuple(
         item.path
         for item in evidence.files
@@ -123,7 +166,7 @@ def audit_vulnerabilities(request: ActionRequest) -> HandlerOutcome:
             },
             findings=(finding,),
             outputs=tuple(f"{name}: {version}" for name, version in dependencies[:100]),
-            sources=lockfiles or ("package.json",),
+            sources=lockfiles or ("package.json", "pyproject.toml"),
             completeness="unknown",
         ),
     )
@@ -132,7 +175,7 @@ def audit_vulnerabilities(request: ActionRequest) -> HandlerOutcome:
 def plan_dependency_upgrade(request: ActionRequest) -> HandlerOutcome:
     """Create a staged non-mutating dependency upgrade plan."""
     evidence = evidence_for(request)
-    dependencies = _package_dependencies(evidence.files)
+    dependencies = _all_dependencies(evidence.files)
     outputs = tuple(
         " ".join(
             (
@@ -149,26 +192,60 @@ def plan_dependency_upgrade(request: ActionRequest) -> HandlerOutcome:
             overview=f"Prepared a bounded staged plan for {len(outputs)} dependencies.",
             metrics={"dependencies": len(dependencies), "plannedUpgrades": len(outputs)},
             outputs=outputs or ("No package.json dependencies were discovered.",),
-            sources=("package.json",),
+            sources=("package.json", "pyproject.toml"),
             completeness="unknown" if not dependencies else "partial",
         ),
     )
 
 
+def _annotation_contains_any(annotation: ast.expr | None) -> bool:
+    return annotation is not None and any(
+        isinstance(node, ast.Name) and node.id == "Any" for node in ast.walk(annotation)
+    )
+
+
+def _python_type_escapes(item: FileEvidence) -> tuple[tuple[int, str], ...]:
+    """Find Python type escapes only in parsed annotation and type-ignore nodes."""
+    try:
+        tree = ast.parse(item.content, type_comments=True)
+    except SyntaxError:
+        return ()
+    escapes: list[tuple[int, str]] = [
+        (ignore.lineno, "Type suppression") for ignore in tree.type_ignores
+    ]
+    for node in ast.walk(tree):
+        annotations: tuple[ast.expr | None, ...] = ()
+        if isinstance(node, (ast.arg, ast.AnnAssign)):
+            annotations = (node.annotation,)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            annotations = (node.returns,)
+        for annotation in annotations:
+            if not _annotation_contains_any(annotation):
+                continue
+            line = getattr(annotation, "lineno", None)
+            if isinstance(line, int):
+                escapes.append((line, "Explicit Any"))
+    return tuple(dict.fromkeys(escapes))
+
+
 def scan_type_safety(request: ActionRequest) -> HandlerOutcome:
-    """Find selected type escapes with repository-relative evidence."""
+    """Find compiler/AST-confirmed type escapes with repository-relative evidence."""
     evidence = evidence_for(request)
-    matches: list[tuple[FileEvidence, int, str]] = []
-    for item in evidence.source_files:
-        for line_number, line in enumerate(item.content.splitlines(), start=1):
-            for label, pattern in TYPE_ESCAPE_PATTERNS:
-                if pattern.search(line):
-                    matches.append((item, line_number, label))
+    typescript = analyze_typescript(evidence)
+    matches = [
+        (path, line, label) for path, line, label in typescript.type_escapes
+    ]
+    matches.extend(
+        (item.path, line, label)
+        for item in evidence.source_files
+        if item.suffix == ".py"
+        for line, label in _python_type_escapes(item)
+    )
     findings = tuple(
         make_finding(
             request.action_id,
             FindingDetails(
-                path=item.path,
+                path=path,
                 title=label,
                 explanation="A selected type-safety escape appears in source code.",
                 category="type-safety",
@@ -178,7 +255,7 @@ def scan_type_safety(request: ActionRequest) -> HandlerOutcome:
                 line=line_number,
             ),
         )
-        for item, line_number, label in matches[:100]
+        for path, line_number, label in matches[:100]
     )
     score = max(0, 100 - len(findings) * 2)
     return complete_action(
@@ -186,15 +263,21 @@ def scan_type_safety(request: ActionRequest) -> HandlerOutcome:
         evidence,
         AnalysisDetails(
             overview=(
-                f"Scanned {len(evidence.source_files)} source files for selected type escapes."
+                f"Parsed {len(evidence.source_files)} source files for selected type escapes."
             ),
             metrics={
                 "sourceFiles": len(evidence.source_files),
                 "findings": len(findings),
                 "score": score,
+                "typescriptAstAvailable": typescript.available,
             },
             findings=findings,
-            sources=("bounded source scan", "tsconfig.json", "pyproject.toml"),
+            outputs=(
+                (f"TypeScript AST unavailable: {typescript.reason}",)
+                if not typescript.available and typescript.reason is not None
+                else ()
+            ),
+            sources=("TypeScript compiler AST", "Python AST"),
             completeness="partial",
         ),
     )
@@ -218,16 +301,15 @@ def scan_missing_docs(request: ActionRequest) -> HandlerOutcome:
     """Find undocumented public Python and exported TypeScript symbols."""
     evidence = evidence_for(request)
     missing: list[tuple[str, int, str]] = []
+    typescript = analyze_typescript(evidence)
     for item in evidence.source_files:
         if item.suffix == ".py":
             missing.extend((item.path, line, name) for line, name in _python_missing_docs(item))
-        if item.suffix in {".ts", ".tsx", ".js", ".jsx"}:
-            lines = item.content.splitlines()
-            for line_number, line in enumerate(lines, start=1):
-                match = EXPORT_PATTERN.search(line)
-                previous = lines[line_number - 2].strip() if line_number > 1 else ""
-                if match is not None and not previous.endswith("*/"):
-                    missing.append((item.path, line_number, match.group(1)))
+    missing.extend(
+        (symbol.path, symbol.line, symbol.name)
+        for symbol in typescript.symbols
+        if symbol.exported and not symbol.documented
+    )
     findings = tuple(
         make_finding(
             request.action_id,
@@ -251,10 +333,19 @@ def scan_missing_docs(request: ActionRequest) -> HandlerOutcome:
         evidence,
         AnalysisDetails(
             overview=f"Found {len(findings)} public symbols with missing documentation.",
-            metrics={"sourceFiles": len(evidence.source_files), "findings": len(findings)},
+            metrics={
+                "sourceFiles": len(evidence.source_files),
+                "findings": len(findings),
+                "typescriptAstAvailable": typescript.available,
+            },
             findings=findings,
             sources=("Python AST", "TypeScript export scan"),
-            completeness="partial",
+            outputs=(
+                (f"TypeScript AST unavailable: {typescript.reason}",)
+                if not typescript.available and typescript.reason is not None
+                else ()
+            ),
+            completeness="partial" if not typescript.available else "complete",
         ),
     )
 

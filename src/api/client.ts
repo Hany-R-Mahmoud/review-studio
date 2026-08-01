@@ -7,11 +7,15 @@ import type {
   PersistedFinding,
   PersistedReview,
   ProviderConfig,
+  AIContextPreview,
+  AIUsageRecord,
   Settings,
   Workspace,
 } from '../types';
 import {
   actionSchema,
+  aiContextPreviewSchema,
+  aiUsageSchema,
   artifactSchema,
   errorSchema,
   jobEventSchema,
@@ -99,7 +103,7 @@ export const api = {
     return parseResponse(await fetch('/api/settings'), settingsSchema);
   },
 
-  async patchSettings(input: Partial<Pick<Settings, 'concurrencyLimit' | 'defaultProviderId'>>): Promise<Settings> {
+  async patchSettings(input: Partial<Pick<Settings, 'concurrencyLimit' | 'defaultProviderId' | 'aiDailyCallLimit' | 'aiFallbackEnabled'>>): Promise<Settings> {
     return parseResponse(await fetch('/api/settings', {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
     }), settingsSchema);
@@ -118,6 +122,16 @@ export const api = {
   async deleteProviderCredential(id: string): Promise<void> {
     const response = await fetch(`/api/providers/${encodeURIComponent(id)}/credential`, { method: 'DELETE' });
     if (!response.ok) throw new Error(`Request failed with status ${response.status}`);
+  },
+
+  async previewAIContext(actionId: string, input: Record<string, unknown> = {}): Promise<AIContextPreview> {
+    return parseResponse(await fetch('/api/ai/context-preview', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ actionId, input }),
+    }), aiContextPreviewSchema);
+  },
+
+  async fetchAIUsage(): Promise<AIUsageRecord[]> {
+    return parseResponse(await fetch('/api/ai/usage'), aiUsageSchema.array());
   },
 
   async fetchReview(id: string): Promise<PersistedReview> {

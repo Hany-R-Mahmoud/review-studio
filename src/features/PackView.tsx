@@ -1,7 +1,8 @@
-import { Play } from 'lucide-react';
+import { Eye, Play, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
+import { api } from '../api/client';
 import { CapabilityBadge, StatusBadge } from '../design-system/StatusBadge';
-import type { ActionDefinition, Job } from '../types';
+import type { ActionDefinition, AIContextPreview, Job } from '../types';
 
 const AI_ACTIONS = new Set([
   'pr.analyze_local',
@@ -44,6 +45,9 @@ export function PackView({
   const [githubPrNumber, setGithubPrNumber] = useState('');
   const [executionConfirmed, setExecutionConfirmed] = useState(false);
   const [aiEnabled, setAiEnabled] = useState(false);
+  const [aiPreview, setAiPreview] = useState<AIContextPreview | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const selectedAction =
     actions.find((action) => action.id === selectedId) ?? actions.at(0) ?? null;
   const requiresLocalBase = selectedAction?.id === 'pr.analyze_local' || selectedAction?.id === 'review.run_full';
@@ -57,6 +61,27 @@ export function PackView({
   const packJobs = jobs.filter((job) =>
     actions.some((action) => action.id === job.actionId),
   );
+  const actionInput = (): Record<string, unknown> => requiresGithubInput
+    ? { prNumber: parsedGithubPrNumber }
+    : requiresExecutionConfirmation
+      ? { confirmed: executionConfirmed }
+      : requiresLocalBase && localBaseBranch.trim()
+        ? { baseBranch: localBaseBranch.trim() }
+        : {};
+
+  const previewContext = async () => {
+    if (!selectedAction) return;
+    setPreviewBusy(true);
+    setPreviewError(null);
+    try {
+      setAiPreview(await api.previewAIContext(selectedAction.id, actionInput()));
+    } catch (error: unknown) {
+      setAiPreview(null);
+      setPreviewError(error instanceof Error ? error.message : 'AI context preview failed.');
+    } finally {
+      setPreviewBusy(false);
+    }
+  };
 
   return (
     <div className="pack-view">
@@ -77,7 +102,7 @@ export function PackView({
               className="action-row"
               data-selected={selectedAction?.id === action.id}
               key={action.id}
-              onClick={() => setSelectedId(action.id)}
+              onClick={() => { setSelectedId(action.id); setAiPreview(null); setPreviewError(null); }}
             >
               <span>
                 <strong>{action.title}</strong>
@@ -100,16 +125,14 @@ export function PackView({
                   className="button button--primary"
                   disabled={!selectedAction.handlerAvailable
                     || (requiresGithubInput && !githubInputValid)
-                    || (requiresExecutionConfirmation && !executionConfirmed)}
+                    || (requiresExecutionConfirmation && !executionConfirmed)
+                    || (supportsAi && aiEnabled && aiPreview?.actionId !== selectedAction.id)}
                   onClick={() => {
-                    const input: Record<string, unknown> = requiresGithubInput
-                      ? { prNumber: parsedGithubPrNumber }
-                      : requiresExecutionConfirmation
-                        ? { confirmed: executionConfirmed }
-                        : requiresLocalBase && localBaseBranch.trim()
-                          ? { baseBranch: localBaseBranch.trim() }
-                          : {};
-                    if (supportsAi) input.aiEnabled = aiEnabled;
+                    const input = actionInput();
+                    if (supportsAi) {
+                      input.aiEnabled = aiEnabled;
+                      if (aiEnabled && aiPreview) input.aiContextDigest = aiPreview.contextDigest;
+                    }
                     onRunAction(selectedAction.id, input);
                   }}
                 >
@@ -120,6 +143,8 @@ export function PackView({
                       ? 'Enter PR number'
                       : requiresExecutionConfirmation && !executionConfirmed
                         ? 'Confirm execution'
+                        : supportsAi && aiEnabled && aiPreview?.actionId !== selectedAction.id
+                          ? 'Preview AI context'
                       : 'Run action'}
                 </button>
               </div>
@@ -130,7 +155,7 @@ export function PackView({
                   <input
                     autoCapitalize="none"
                     autoCorrect="off"
-                    onChange={(event) => setLocalBaseBranch(event.target.value)}
+                    onChange={(event) => { setLocalBaseBranch(event.target.value); setAiPreview(null); }}
                     placeholder="main"
                     spellCheck="false"
                     type="text"
@@ -145,7 +170,7 @@ export function PackView({
                   <input
                     inputMode="numeric"
                     min="1"
-                    onChange={(event) => setGithubPrNumber(event.target.value)}
+                    onChange={(event) => { setGithubPrNumber(event.target.value); setAiPreview(null); }}
                     placeholder="42"
                     step="1"
                     type="number"
@@ -157,7 +182,7 @@ export function PackView({
               {requiresExecutionConfirmation && (
                 <label className="action-input action-input--check">
                   <span>Execution confirmation</span>
-                  <input type="checkbox" checked={executionConfirmed} onChange={(event) => setExecutionConfirmed(event.target.checked)} />
+                  <input type="checkbox" checked={executionConfirmed} onChange={(event) => { setExecutionConfirmed(event.target.checked); setAiPreview(null); }} />
                   <small>Runs only repository-discovered fixed-argument commands. Normal tool caches may be created.</small>
                 </label>
               )}
@@ -167,13 +192,32 @@ export function PackView({
                   <input
                     type="checkbox"
                     checked={aiEnabled}
-                    onChange={(event) => setAiEnabled(event.target.checked)}
+                    onChange={(event) => { setAiEnabled(event.target.checked); setAiPreview(null); setPreviewError(null); }}
                   />
                   <small>
                     Uses the configured provider for one bounded, redacted request. Deterministic
                     evidence remains authoritative if the provider is unavailable or rate-limited.
                   </small>
                 </label>
+              )}
+              {supportsAi && aiEnabled && (
+                <section className="ai-context-preview" aria-live="polite">
+                  <div className="panel-heading"><div><span className="eyebrow">Required privacy preview</span><h3>Remote context manifest</h3></div><ShieldCheck aria-hidden="true" /></div>
+                  <button className="button" disabled={previewBusy} onClick={() => void previewContext()}><Eye aria-hidden="true" />{previewBusy ? 'Building preview…' : aiPreview ? 'Refresh preview' : 'Preview remote context'}</button>
+                  {previewError && <p className="availability-note" role="alert">{previewError}</p>}
+                  {aiPreview && <>
+                    <dl className="action-facts ai-context-facts">
+                      <div><dt>Provider</dt><dd>{aiPreview.providerKind ?? 'Not configured'}{aiPreview.model ? ` · ${aiPreview.model}` : ''}</dd></div>
+                      <div><dt>Destination</dt><dd className="mono">{aiPreview.endpointHost ?? 'No remote endpoint'}</dd></div>
+                      <div><dt>Context</dt><dd>{aiPreview.files.length} files · {aiPreview.byteCount.toLocaleString()} bytes · ~{aiPreview.estimatedInputTokens.toLocaleString()} tokens</dd></div>
+                      <div><dt>Redaction</dt><dd>{aiPreview.redactionCount} replacements · {aiPreview.truncated ? 'bounded/truncated' : 'complete within limits'}</dd></div>
+                      <div><dt>Evidence classes</dt><dd>{aiPreview.categories.join(', ')}</dd></div>
+                      <div><dt>Digest</dt><dd className="mono">{aiPreview.contextDigest.slice(0, 16)}</dd></div>
+                    </dl>
+                    <details><summary>Files eligible for remote context</summary><ul>{aiPreview.files.map((file) => <li className="mono" key={file}>{file}</li>)}</ul></details>
+                    <p className="availability-note">{aiPreview.privacyBoundary}</p>
+                  </>}
+                </section>
               )}
               <dl className="action-facts">
                 <div><dt>Capability</dt><dd><CapabilityBadge status={selectedAction.handlerStatus} /></dd></div>

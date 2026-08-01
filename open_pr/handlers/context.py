@@ -25,6 +25,7 @@ TEXT_SUFFIXES: Final[frozenset[str]] = frozenset(
         ".js",
         ".json",
         ".jsx",
+        ".lock",
         ".log",
         ".md",
         ".mjs",

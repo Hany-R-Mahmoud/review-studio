@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from open_pr.models import (
+    AIUsageRecord,
     ArtifactRecord,
     Base,
     EventRecord,
@@ -22,6 +23,9 @@ from open_pr.models import (
     SettingRecord,
 )
 from open_pr.schemas import (
+    AIUsageResponse,
+    AIUsageStatus,
+    AIUsageSummaryResponse,
     ArtifactResponse,
     JobEventResponse,
     JobResponse,
@@ -45,10 +49,10 @@ class Database:
         )
 
     async def initialize(self) -> None:
-        """Apply the idempotent version-two local schema migration."""
+        """Apply the idempotent version-three local schema migration."""
         async with self._engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
-            _ = await connection.exec_driver_sql("PRAGMA user_version = 2")
+            _ = await connection.exec_driver_sql("PRAGMA user_version = 3")
 
     async def dispose(self) -> None:
         """Release database resources."""
@@ -340,3 +344,58 @@ class Database:
                 storage_path=record.storage_path,
                 created_at=record.created_at,
             )
+
+    async def save_ai_usage(self, usage: AIUsageResponse) -> None:
+        """Persist one safe provider-attempt receipt."""
+        async with self._sessions() as session:
+            session.add(AIUsageRecord(**usage.model_dump()))
+            await session.commit()
+
+    async def list_ai_usage(self, limit: int = 100) -> list[AIUsageResponse]:
+        """List recent safe provider-attempt receipts."""
+        async with self._sessions() as session:
+            result = await session.execute(
+                select(AIUsageRecord).order_by(AIUsageRecord.started_at.desc()).limit(limit)
+            )
+            return [
+                AIUsageResponse(
+                    id=record.id,
+                    job_id=record.job_id,
+                    action_id=record.action_id,
+                    provider_id=record.provider_id,
+                    provider_kind=cast("ProviderKind", record.provider_kind),
+                    model=record.model,
+                    endpoint_host=record.endpoint_host,
+                    started_at=record.started_at,
+                    finished_at=record.finished_at,
+                    status=cast("AIUsageStatus", record.status),
+                    latency_ms=record.latency_ms,
+                    context_digest=record.context_digest,
+                    context_files=record.context_files,
+                    context_bytes=record.context_bytes,
+                    estimated_input_tokens=record.estimated_input_tokens,
+                    estimated_output_tokens=record.estimated_output_tokens,
+                    token_count_estimated=record.token_count_estimated,
+                    fallback_attempt=record.fallback_attempt,
+                    error_code=record.error_code,
+                )
+                for record in result.scalars()
+            ]
+
+    async def ai_usage_summary(self) -> AIUsageSummaryResponse:
+        """Aggregate bounded local AI accounting without inventing monetary cost."""
+        usage = await self.list_ai_usage(limit=10_000)
+        return AIUsageSummaryResponse(
+            calls=sum(item.status != "cache_hit" for item in usage),
+            succeeded=sum(item.status == "succeeded" for item in usage),
+            failed=sum(item.status == "failed" for item in usage),
+            cache_hits=sum(item.status == "cache_hit" for item in usage),
+            estimated_input_tokens=sum(item.estimated_input_tokens for item in usage),
+            estimated_output_tokens=sum(item.estimated_output_tokens for item in usage),
+            last_used_at=usage[0].started_at if usage else None,
+        )
+
+    async def count_ai_calls_since(self, timestamp: str) -> int:
+        """Count real provider attempts since an ISO timestamp for budget enforcement."""
+        usage = await self.list_ai_usage(limit=10_000)
+        return sum(item.started_at >= timestamp and item.status != "cache_hit" for item in usage)

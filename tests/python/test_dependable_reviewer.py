@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from open_pr import providers
 from open_pr.api import create_app
 from open_pr.handlers.models import AnalysisSummary, ProviderRuntime
-from open_pr.schemas import ArtifactResponse, JobResponse
+from open_pr.schemas import AIContextPreviewResponse, ArtifactResponse, JobResponse
 from pydantic import TypeAdapter
 
 
@@ -290,11 +290,21 @@ def test_dashboard_action_can_add_optional_ai_findings_to_local_review(
             },
         )
         assert client.post("/api/providers/openai/validate").json()["status"] == "connected"
+        preview = AIContextPreviewResponse.model_validate_json(
+            client.post(
+                "/api/ai/context-preview",
+                json={"actionId": "pr.analyze_local", "input": {"baseBranch": "main"}},
+            ).content
+        )
         queued = client.post(
             "/api/jobs",
             json={
                 "actionId": "pr.analyze_local",
-                "input": {"baseBranch": "main", "aiEnabled": True},
+                "input": {
+                    "baseBranch": "main",
+                    "aiEnabled": True,
+                    "aiContextDigest": preview.context_digest,
+                },
             },
         )
         job = wait_for_job(client, JobResponse.model_validate_json(queued.content).id)
@@ -358,6 +368,6 @@ def test_review_persists_reloads_becomes_stale_and_creates_audited_files(tmp_pat
     assert reloaded.json()["stale"] is True
     connection = sqlite3.connect(database)
     try:
-        assert connection.execute("PRAGMA user_version").fetchone() == (2,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (3,)
     finally:
         connection.close()

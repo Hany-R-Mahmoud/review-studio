@@ -184,6 +184,56 @@ export const settingsSchema = z.object({
   concurrencyLimit: z.number().int().min(1).max(8),
   defaultProviderId: z.string().optional(),
   providers: z.array(providerSchema),
+  aiDailyCallLimit: z.number().int().min(1).max(1000),
+  aiFallbackEnabled: z.boolean(),
+  aiUsageSummary: z.object({
+    calls: z.number().int().nonnegative(),
+    succeeded: z.number().int().nonnegative(),
+    failed: z.number().int().nonnegative(),
+    cacheHits: z.number().int().nonnegative(),
+    estimatedInputTokens: z.number().int().nonnegative(),
+    estimatedOutputTokens: z.number().int().nonnegative(),
+    lastUsedAt: z.string().optional(),
+  }),
+});
+
+export const aiContextPreviewSchema = z.object({
+  actionId: z.string(),
+  contextDigest: z.string(),
+  files: z.array(z.string()),
+  categories: z.array(z.string()),
+  byteCount: z.number().int().nonnegative(),
+  characterCount: z.number().int().nonnegative(),
+  estimatedInputTokens: z.number().int().nonnegative(),
+  redactionCount: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+  providerId: z.string().optional(),
+  providerKind: z.enum(['openai', 'anthropic', 'openai_compatible']).optional(),
+  model: z.string().optional(),
+  endpointHost: z.string().optional(),
+  privacyBoundary: z.string(),
+});
+
+export const aiUsageSchema = z.object({
+  id: z.string(),
+  jobId: z.string(),
+  actionId: z.string(),
+  providerId: z.string(),
+  providerKind: z.enum(['openai', 'anthropic', 'openai_compatible']),
+  model: z.string(),
+  endpointHost: z.string(),
+  startedAt: z.string(),
+  finishedAt: z.string(),
+  status: z.enum(['succeeded', 'failed', 'cache_hit', 'budget_blocked']),
+  latencyMs: z.number().int().nonnegative(),
+  contextDigest: z.string(),
+  contextFiles: z.number().int().nonnegative(),
+  contextBytes: z.number().int().nonnegative(),
+  estimatedInputTokens: z.number().int().nonnegative(),
+  estimatedOutputTokens: z.number().int().nonnegative(),
+  tokenCountEstimated: z.boolean(),
+  fallbackAttempt: z.number().int().nonnegative(),
+  errorCode: z.string().optional(),
 });
 
 export const reviewFindingSchema = z.object({

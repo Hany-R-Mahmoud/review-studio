@@ -1107,6 +1107,66 @@ dd svg {
   white-space: nowrap;
 }
 
+.provider-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.ai-context-preview {
+  background: var(--surface-inset);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+}
+
+.ai-context-preview .button {
+  justify-self: start;
+}
+
+.ai-context-preview details {
+  color: var(--body);
+  font-size: 0.75rem;
+}
+
+.ai-context-preview ul {
+  margin-block: var(--space-3) 0;
+  max-block-size: 12rem;
+  overflow: auto;
+  padding-inline-start: var(--space-5);
+}
+
+.ai-context-facts {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.overview-ai-preview {
+  align-items: center;
+  background: var(--surface-inset);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 0.75rem;
+  gap: var(--space-2) var(--space-4);
+  grid-column: 1 / -1;
+  padding: var(--space-3);
+}
+
+.overview-ai-preview span {
+  color: var(--muted);
+}
+
+.usage-summary {
+  margin-block-end: var(--space-4);
+}
+
+.usage-row {
+  cursor: default;
+}
+
 .action-input input:focus-visible {
   border-color: var(--lane-change);
   outline: 2px solid color-mix(in srgb, var(--lane-change) 24%, transparent);

@@ -21,7 +21,6 @@ from open_pr.handlers.models import (
 from open_pr.handlers.protection import PROTECTION_HANDLERS
 from open_pr.handlers.quality import QUALITY_HANDLERS
 from open_pr.handlers.readiness import READINESS_HANDLERS
-from open_pr.providers import review_patch
 from open_pr.repository import run_git
 
 ACTION_HANDLERS: Final[Mapping[str, ActionHandler]] = {
@@ -87,22 +86,6 @@ def _execute_full_review(request: ActionRequest) -> HandlerOutcome:
             case HandlerFailed() as failure:
                 failed += 1
                 outputs.append(f"{action_id}: failed ({failure.message})")
-    ai_failed = False
-    ai_findings: tuple[FindingEvidence, ...] = ()
-    if request.provider is not None and evidence.diff.patch:
-        try:
-            ai_findings = review_patch(
-                request.provider,
-                evidence.diff.patch,
-                evidence.diff.changed_files,
-                dict(evidence.diff.changed_lines),
-                focus="cross-pack review enhancement",
-            )
-            findings.extend(ai_findings)
-            outputs.append(f"shared AI enhancement: {len(ai_findings)} findings")
-        except Exception:  # noqa: BLE001 - deterministic full review must survive AI failure.
-            ai_failed = True
-            outputs.append("shared AI enhancement: unavailable; deterministic results retained")
     unique = {finding.id: finding for finding in findings}
     return complete_action(
         request,
@@ -117,16 +100,16 @@ def _execute_full_review(request: ActionRequest) -> HandlerOutcome:
                 "analysesBlocked": blocked,
                 "analysesFailed": failed,
                 "findings": len(unique),
-                "aiFindings": len(ai_findings),
-                "aiEnhancementFailed": ai_failed,
+                "aiFindings": 0,
+                "aiEnhancementFailed": False,
             },
             findings=tuple(unique.values()),
             outputs=tuple(outputs),
             sources=("shared bounded repository evidence",),
             completeness=(
-                "complete" if blocked == 0 and failed == 0 and not ai_failed else "partial"
+                "complete" if blocked == 0 and failed == 0 else "partial"
             ),
-            network_used=bool(ai_findings),
+            network_used=False,
         ),
     )
 

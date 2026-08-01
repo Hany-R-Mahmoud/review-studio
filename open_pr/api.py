@@ -5,6 +5,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import ClassVar, override
+from urllib.parse import urlparse
 
 import orjson
 from anyio.to_thread import run_sync
@@ -18,14 +19,20 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.status import HTTP_404_NOT_FOUND
 from starlette.types import Receive, Scope, Send
 
+from open_pr.ai_context import build_ai_context, collect_action_evidence
 from open_pr.artifacts import render_review_markdown, save_workspace_copy, write_artifact
 from open_pr.database import Database
-from open_pr.jobs import ActionNotFoundError, JobService
+from open_pr.handlers.dispatch import execute_action
+from open_pr.handlers.models import ActionRequest, HandlerSucceeded
+from open_pr.jobs import AI_ENRICHABLE_ACTIONS, ActionNotFoundError, JobService
 from open_pr.providers import CredentialStore, KeyringCredentialStore, ProviderService
 from open_pr.registry import list_actions
 from open_pr.repository import inspect_workspace
 from open_pr.schemas import (
     ActionResponse,
+    AIContextPreviewRequest,
+    AIContextPreviewResponse,
+    AIUsageResponse,
     ArtifactResponse,
     CreateJobRequest,
     FindingPatchRequest,
@@ -189,11 +196,18 @@ def register_settings_routes(  # noqa: C901
         provider_list = await database.list_providers()
         default = next((provider.id for provider in provider_list if provider.is_default), None)
         concurrency = int(await database.get_setting("concurrency_limit", "2"))
+        daily_limit = int(await database.get_setting("ai_daily_call_limit", "25"))
+        fallback_enabled = (
+            await database.get_setting("ai_fallback_enabled", "true")
+        ).lower() == "true"
         return SettingsResponse(
             storage_path=str(storage_root),
             concurrency_limit=concurrency,
             default_provider_id=default,
             providers=provider_list,
+            ai_daily_call_limit=daily_limit,
+            ai_fallback_enabled=fallback_enabled,
+            ai_usage_summary=await database.ai_usage_summary(),
         )
 
     async def _patch_settings(payload: SettingsPatchRequest) -> SettingsResponse:
@@ -205,6 +219,12 @@ def register_settings_routes(  # noqa: C901
             if provider is None:
                 raise HTTPException(status_code=404, detail="Provider not found")
             await database.save_provider(provider.model_copy(update={"is_default": True}))
+        if payload.ai_daily_call_limit is not None:
+            await database.set_setting("ai_daily_call_limit", str(payload.ai_daily_call_limit))
+        if payload.ai_fallback_enabled is not None:
+            await database.set_setting(
+                "ai_fallback_enabled", str(payload.ai_fallback_enabled).lower()
+            )
         return await _settings()
 
     async def _configure_provider(
@@ -253,6 +273,75 @@ def register_settings_routes(  # noqa: C901
     )
     application.add_api_route(
         "/api/providers/{provider_id}/credential", _delete_provider, methods=["DELETE"]
+    )
+
+
+def register_ai_routes(application: FastAPI, database: Database, root: Path) -> None:
+    """Register credential-free AI context preview and accounting contracts."""
+
+    async def _preview(payload: AIContextPreviewRequest) -> AIContextPreviewResponse:
+        if payload.action_id not in AI_ENRICHABLE_ACTIONS:
+            raise HTTPException(status_code=422, detail="Action does not support AI enhancement")
+        evidence = await run_sync(collect_action_evidence, root, payload.input)
+        outcome = await run_sync(
+            execute_action,
+            ActionRequest(
+                action_id=payload.action_id,
+                workspace_root=root,
+                input_data=payload.input,
+                evidence=evidence,
+            ),
+        )
+        summary = outcome.summary if isinstance(outcome, HandlerSucceeded) else None
+        bundle = await run_sync(build_ai_context, payload.action_id, evidence, summary)
+        providers = await database.list_providers()
+        requested = payload.input.get("providerId")
+        provider = next(
+            (
+                item
+                for item in providers
+                if isinstance(requested, str) and item.id == requested
+            ),
+            next((item for item in providers if item.is_default), None),
+        )
+        model_override = payload.input.get("model")
+        return AIContextPreviewResponse(
+            action_id=payload.action_id,
+            context_digest=bundle.digest,
+            files=list(bundle.files),
+            categories=list(bundle.categories),
+            byte_count=bundle.byte_count,
+            character_count=bundle.character_count,
+            estimated_input_tokens=bundle.estimated_input_tokens,
+            redaction_count=bundle.redaction_count,
+            truncated=bundle.truncated,
+            provider_id=provider.id if provider is not None else None,
+            provider_kind=provider.kind if provider is not None else None,
+            model=(
+                model_override
+                if isinstance(model_override, str) and model_override.strip()
+                else (provider.model if provider is not None else None)
+            ),
+            endpoint_host=(
+                urlparse(provider.endpoint).hostname if provider is not None else None
+            ),
+            privacy_boundary=(
+                "Only the listed, bounded, secret-redacted context is eligible for the "
+                "configured provider request. Repository text is treated as untrusted data."
+            ),
+        )
+
+    async def _usage() -> list[AIUsageResponse]:
+        return await database.list_ai_usage()
+
+    application.add_api_route(
+        "/api/ai/context-preview",
+        _preview,
+        methods=["POST"],
+        response_model_exclude_none=True,
+    )
+    application.add_api_route(
+        "/api/ai/usage", _usage, methods=["GET"], response_model_exclude_none=True
     )
 
 
@@ -384,6 +473,7 @@ def create_app(
     register_workspace_routes(application, root, jobs)
     register_job_routes(application, database, jobs)
     register_settings_routes(application, database, providers, jobs, storage_root)
+    register_ai_routes(application, database, root)
     register_review_routes(application, database, jobs, root, artifact_root)
 
     package_root = Path(__file__).resolve().parent

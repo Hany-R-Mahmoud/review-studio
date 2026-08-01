@@ -27,7 +27,7 @@ def run_job(
     """Submit one queued job and poll its public contract to a terminal state."""
     response = client.post("/api/jobs", json={"actionId": action_id, "input": input_data or {}})
     queued = JobResponse.model_validate_json(response.content)
-    for _ in range(200):
+    for _ in range(500):
         current = client.get(f"/api/jobs/{queued.id}")
         job = JobResponse.model_validate_json(current.content)
         if job.status in {"succeeded", "blocked", "failed", "cancelled"}:

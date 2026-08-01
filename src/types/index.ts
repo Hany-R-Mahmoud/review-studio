@@ -239,6 +239,56 @@ export interface Settings {
   concurrencyLimit: number;
   defaultProviderId?: string;
   providers: ProviderConfig[];
+  aiDailyCallLimit: number;
+  aiFallbackEnabled: boolean;
+  aiUsageSummary: {
+    calls: number;
+    succeeded: number;
+    failed: number;
+    cacheHits: number;
+    estimatedInputTokens: number;
+    estimatedOutputTokens: number;
+    lastUsedAt?: string;
+  };
+}
+
+export interface AIContextPreview {
+  actionId: string;
+  contextDigest: string;
+  files: string[];
+  categories: string[];
+  byteCount: number;
+  characterCount: number;
+  estimatedInputTokens: number;
+  redactionCount: number;
+  truncated: boolean;
+  providerId?: string;
+  providerKind?: ProviderConfig['kind'];
+  model?: string;
+  endpointHost?: string;
+  privacyBoundary: string;
+}
+
+export interface AIUsageRecord {
+  id: string;
+  jobId: string;
+  actionId: string;
+  providerId: string;
+  providerKind: ProviderConfig['kind'];
+  model: string;
+  endpointHost: string;
+  startedAt: string;
+  finishedAt: string;
+  status: 'succeeded' | 'failed' | 'cache_hit' | 'budget_blocked';
+  latencyMs: number;
+  contextDigest: string;
+  contextFiles: number;
+  contextBytes: number;
+  estimatedInputTokens: number;
+  estimatedOutputTokens: number;
+  tokenCountEstimated: boolean;
+  fallbackAttempt: number;
+  errorCode?: string;
 }
 
 export interface PersistedFinding {

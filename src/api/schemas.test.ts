@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { analysisSummarySchema, jobEventSchema, providerSchema, workspaceSchema } from './schemas';
+import {
+  aiContextPreviewSchema,
+  aiUsageSchema,
+  analysisSummarySchema,
+  jobEventSchema,
+  providerSchema,
+  workspaceSchema,
+} from './schemas';
 
 describe('API boundary schemas', () => {
   it('rejects an incomplete workspace payload', () => {
@@ -68,5 +75,50 @@ describe('API boundary schemas', () => {
     });
 
     assert.equal(result.success, true);
+  });
+
+  it('accepts a credential-free remote-context preview', () => {
+    const result = aiContextPreviewSchema.safeParse({
+      actionId: 'test.generate_focused',
+      contextDigest: 'a'.repeat(64),
+      files: ['src/payment.ts', 'tests/payment.test.ts'],
+      categories: ['git-diff', 'source', 'tests'],
+      byteCount: 4096,
+      characterCount: 4096,
+      estimatedInputTokens: 1024,
+      redactionCount: 1,
+      truncated: false,
+      providerId: 'local-provider',
+      providerKind: 'openai_compatible',
+      model: 'fixture-model',
+      endpointHost: 'provider.test',
+      privacyBoundary: 'Only previewed evidence is eligible.',
+    });
+
+    assert.equal(result.success, true);
+  });
+
+  it('rejects a usage receipt without its context digest', () => {
+    const result = aiUsageSchema.safeParse({
+      id: 'usage-1',
+      jobId: 'job-1',
+      actionId: 'pr.analyze_local',
+      providerId: 'provider-1',
+      providerKind: 'openai',
+      model: 'fixture-model',
+      endpointHost: 'provider.test',
+      startedAt: '2026-08-02T10:00:00Z',
+      finishedAt: '2026-08-02T10:00:01Z',
+      status: 'succeeded',
+      latencyMs: 1000,
+      contextFiles: 2,
+      contextBytes: 4096,
+      estimatedInputTokens: 1024,
+      estimatedOutputTokens: 128,
+      tokenCountEstimated: true,
+      fallbackAttempt: 0,
+    });
+
+    assert.equal(result.success, false);
   });
 });

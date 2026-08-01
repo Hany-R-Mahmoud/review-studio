@@ -9,6 +9,7 @@ type JsonValue = JsonScalar | list[JsonValue] | dict[str, JsonValue]
 type HandlerAvailability = Literal["ready", "missing_prereq", "unconfigured_live"]
 type JobStatus = Literal["queued", "running", "succeeded", "failed", "cancelled", "blocked"]
 type ProviderKind = Literal["openai", "anthropic", "openai_compatible"]
+type AIUsageStatus = Literal["succeeded", "failed", "cache_hit", "budget_blocked"]
 type ProviderStatus = Literal[
     "not_configured",
     "checking",
@@ -156,6 +157,18 @@ class ProviderWriteRequest(ApiModel):
     is_default: bool = False
 
 
+class AIUsageSummaryResponse(ApiModel):
+    """Safe aggregate accounting; monetary cost remains unknown without a price source."""
+
+    calls: int
+    succeeded: int
+    failed: int
+    cache_hits: int
+    estimated_input_tokens: int
+    estimated_output_tokens: int
+    last_used_at: str | None = None
+
+
 class SettingsResponse(ApiModel):
     """Dashboard settings without secret material."""
 
@@ -163,6 +176,9 @@ class SettingsResponse(ApiModel):
     concurrency_limit: int
     default_provider_id: str | None
     providers: list[ProviderResponse]
+    ai_daily_call_limit: int
+    ai_fallback_enabled: bool
+    ai_usage_summary: AIUsageSummaryResponse
 
 
 class SettingsPatchRequest(ApiModel):
@@ -170,6 +186,58 @@ class SettingsPatchRequest(ApiModel):
 
     concurrency_limit: int | None = Field(default=None, ge=1, le=8)
     default_provider_id: str | None = None
+    ai_daily_call_limit: int | None = Field(default=None, ge=1, le=1000)
+    ai_fallback_enabled: bool | None = None
+
+
+class AIUsageResponse(ApiModel):
+    """One persisted, credential-free provider attempt."""
+
+    id: str
+    job_id: str
+    action_id: str
+    provider_id: str
+    provider_kind: ProviderKind
+    model: str
+    endpoint_host: str
+    started_at: str
+    finished_at: str
+    status: AIUsageStatus
+    latency_ms: int
+    context_digest: str
+    context_files: int
+    context_bytes: int
+    estimated_input_tokens: int
+    estimated_output_tokens: int
+    token_count_estimated: bool = True
+    fallback_attempt: int = 0
+    error_code: str | None = None
+
+
+class AIContextPreviewRequest(ApiModel):
+    """Request the exact remote-data manifest without contacting a provider."""
+
+    action_id: str
+    input: dict[str, JsonValue] = Field(default_factory=dict)
+
+
+class AIContextPreviewResponse(ApiModel):
+    """Safe pack-specific remote context manifest."""
+
+    action_id: str
+    context_digest: str
+    files: list[str]
+    categories: list[str]
+    byte_count: int
+    character_count: int
+    estimated_input_tokens: int
+    redaction_count: int
+    truncated: bool
+    provider_id: str | None = None
+    provider_kind: ProviderKind | None = None
+    model: str | None = None
+    endpoint_host: str | None = None
+    privacy_boundary: str
 
 
 class ReviewFindingResponse(ApiModel):

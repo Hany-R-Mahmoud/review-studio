@@ -101,3 +101,29 @@ class ArtifactRecord(Base):
     sha256: Mapped[str] = mapped_column(String(64))
     storage_path: Mapped[str] = mapped_column(Text)
     created_at: Mapped[str] = mapped_column(String(40), index=True)
+
+
+class AIUsageRecord(Base):
+    """Credential-free accounting for one optional provider attempt."""
+
+    __tablename__: str = "ai_usage"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    job_id: Mapped[str] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), index=True)
+    action_id: Mapped[str] = mapped_column(String(96), index=True)
+    provider_id: Mapped[str] = mapped_column(String(64), index=True)
+    provider_kind: Mapped[str] = mapped_column(String(32))
+    model: Mapped[str] = mapped_column(String(160))
+    endpoint_host: Mapped[str] = mapped_column(String(255))
+    started_at: Mapped[str] = mapped_column(String(40), index=True)
+    finished_at: Mapped[str] = mapped_column(String(40))
+    status: Mapped[str] = mapped_column(String(24), index=True)
+    latency_ms: Mapped[int] = mapped_column(Integer)
+    context_digest: Mapped[str] = mapped_column(String(64), index=True)
+    context_files: Mapped[int] = mapped_column(Integer)
+    context_bytes: Mapped[int] = mapped_column(Integer)
+    estimated_input_tokens: Mapped[int] = mapped_column(Integer)
+    estimated_output_tokens: Mapped[int] = mapped_column(Integer)
+    token_count_estimated: Mapped[bool] = mapped_column(Boolean, default=True)
+    fallback_attempt: Mapped[int] = mapped_column(Integer, default=0)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)

@@ -3,26 +3,29 @@
 import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
+from time import perf_counter
 from typing import Literal, final, override
+from urllib.parse import urlparse
 from uuid import uuid4
 
 from anyio.to_thread import run_sync
 
+from open_pr.ai_context import build_ai_context, collect_action_evidence
 from open_pr.database import Database
-from open_pr.handlers.context import collect_repository_evidence
 from open_pr.handlers.dispatch import execute_action
 from open_pr.handlers.models import (
     ActionRequest,
     HandlerBlocked,
     HandlerFailed,
     HandlerSucceeded,
-    ProviderRuntime,
 )
-from open_pr.providers import ProviderService, review_patch
+from open_pr.providers import ProviderService, review_context
 from open_pr.registry import ACTION_SEEDS, action_status
-from open_pr.repository import inspect_git, inspect_workspace, run_git
+from open_pr.repository import inspect_git, inspect_workspace
 from open_pr.schemas import (
+    AIUsageResponse,
     ArtifactResponse,
     JobEventResponse,
     JobResponse,
@@ -253,17 +256,6 @@ class JobService:
         if queued.action_id in {"workspace.inspect", "workspace.git_status"}:
             return await self._complete_workspace(started)
 
-        provider_id = queued.input.get("providerId")
-        model = queued.input.get("model")
-        runtime = await self._providers.runtime(
-            provider_id if isinstance(provider_id, str) else None,
-            model if isinstance(model, str) and model.strip() else None,
-        )
-        provider = (
-            runtime
-            if queued.action_id in AI_ENRICHABLE_ACTIONS and queued.input.get("aiEnabled") is True
-            else None
-        )
         outcome = await run_sync(
             execute_action,
             ActionRequest(
@@ -271,73 +263,214 @@ class JobService:
                 workspace_root=self._workspace_root,
                 input_data=queued.input,
                 artifact_root=self._artifact_root,
-                provider=provider,
+                provider=None,
                 job_id=queued.id,
             ),
             abandon_on_cancel=True,
         )
         match outcome:
             case HandlerSucceeded() as succeeded:
-                if provider is not None and queued.action_id != "review.run_full":
-                    succeeded = await run_sync(self._enrich_success, queued, succeeded, provider)
+                if (
+                    queued.action_id in AI_ENRICHABLE_ACTIONS
+                    and queued.input.get("aiEnabled") is True
+                ):
+                    succeeded = await self._enrich_success(queued, succeeded)
                 return await self._complete_success(started, succeeded)
             case HandlerBlocked() as blocked:
                 return await self._block_started(started, blocked)
             case HandlerFailed() as failed:
                 return await self._complete_failure(started, failed)
 
-    def _enrich_success(
-        self, queued: JobResponse, succeeded: HandlerSucceeded, provider: object
+    async def _enrich_success(
+        self, queued: JobResponse, succeeded: HandlerSucceeded
     ) -> HandlerSucceeded:
-        """Add one optional structured AI pass without changing deterministic outcome."""
-        if not isinstance(provider, ProviderRuntime):
-            return succeeded
-        diff_base = "HEAD"
-        base_branch = queued.input.get("baseBranch")
-        if isinstance(base_branch, str) and base_branch.strip():
-            merge_base = run_git(
-                self._workspace_root, ["merge-base", base_branch.strip(), "HEAD"]
+        """Add one pack-specific AI pass with budget, fallback, and accounting controls."""
+        evidence = await run_sync(collect_action_evidence, self._workspace_root, queued.input)
+        bundle = await run_sync(
+            build_ai_context, queued.action_id, evidence, succeeded.summary
+        )
+        expected_digest = queued.input.get("aiContextDigest")
+        if not isinstance(expected_digest, str) or not expected_digest:
+            return self._ai_unavailable(
+                succeeded,
+                "AI context was not previewed; deterministic result retained.",
+                "AI_CONTEXT_PREVIEW_REQUIRED",
             )
-            if merge_base is not None and merge_base.returncode == 0 and merge_base.stdout.strip():
-                diff_base = merge_base.stdout.strip()
-        evidence = collect_repository_evidence(self._workspace_root, diff_base=diff_base)
-        if not evidence.diff.patch:
-            return succeeded
-        try:
-            findings = review_patch(
-                provider,
-                evidence.diff.patch,
-                evidence.diff.changed_files,
-                dict(evidence.diff.changed_lines),
-                focus=queued.action_id,
+        if expected_digest != bundle.digest:
+            return self._ai_unavailable(
+                succeeded,
+                "AI context changed after preview; deterministic result retained. Preview again.",
+                "AI_CONTEXT_STALE",
             )
-        except Exception:  # noqa: BLE001 - AI is additive and must never fail the local result.
+
+        daily_limit = int(await self._database.get_setting("ai_daily_call_limit", "25"))
+        start_of_day = datetime.now(UTC).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        ).isoformat()
+        calls_today = await self._database.count_ai_calls_since(start_of_day)
+        if calls_today >= daily_limit:
+            return self._ai_unavailable(
+                succeeded,
+                f"Daily AI request limit ({daily_limit}) reached; deterministic result retained.",
+                "AI_DAILY_BUDGET_REACHED",
+            )
+
+        provider_id = queued.input.get("providerId")
+        model = queued.input.get("model")
+        fallback_enabled = (
+            await self._database.get_setting("ai_fallback_enabled", "true")
+        ).lower() == "true"
+        runtimes = await self._providers.runtimes(
+            provider_id if isinstance(provider_id, str) else None,
+            model if isinstance(model, str) and model.strip() else None,
+            include_fallback=fallback_enabled,
+        )
+        remaining_attempts = max(0, daily_limit - calls_today)
+        runtimes = runtimes[:remaining_attempts]
+        if not runtimes:
+            budget_message = (
+                "No provider attempt remains within today's AI budget; deterministic "
+                "result retained."
+            )
+            return self._ai_unavailable(
+                succeeded,
+                budget_message
+                if remaining_attempts == 0
+                else "No connected AI provider is available; deterministic result retained.",
+                (
+                    "AI_DAILY_BUDGET_REACHED"
+                    if remaining_attempts == 0
+                    else "AI_PROVIDER_UNAVAILABLE"
+                ),
+            )
+
+        errors: list[Exception] = []
+        for attempt, runtime in enumerate(runtimes):
+            started_at = datetime.now(UTC)
+            timer = perf_counter()
+            try:
+                provider_review = partial(
+                    review_context,
+                    runtime,
+                    bundle.content,
+                    bundle.allowed_paths,
+                    bundle.changed_lines,
+                    focus=queued.action_id,
+                )
+                result = await run_sync(provider_review)
+            except Exception as error:  # noqa: BLE001 - fallback must normalize provider failures.
+                errors.append(error)
+                finished_at = datetime.now(UTC)
+                await self._database.save_ai_usage(
+                    AIUsageResponse(
+                        id=f"ai-usage-{uuid4().hex}",
+                        job_id=queued.id,
+                        action_id=queued.action_id,
+                        provider_id=runtime.id,
+                        provider_kind=runtime.kind,
+                        model=runtime.model,
+                        endpoint_host=urlparse(runtime.endpoint).hostname or "unknown",
+                        started_at=started_at.isoformat(),
+                        finished_at=finished_at.isoformat(),
+                        status="failed",
+                        latency_ms=round((perf_counter() - timer) * 1000),
+                        context_digest=bundle.digest,
+                        context_files=len(bundle.files),
+                        context_bytes=bundle.byte_count,
+                        estimated_input_tokens=bundle.estimated_input_tokens,
+                        estimated_output_tokens=0,
+                        fallback_attempt=attempt,
+                        error_code=type(error).__name__[:64],
+                    )
+                )
+                await self._providers.record_runtime_result(runtime, error)
+                continue
+
+            finished_at = datetime.now(UTC)
+            await self._database.save_ai_usage(
+                AIUsageResponse(
+                    id=f"ai-usage-{uuid4().hex}",
+                    job_id=queued.id,
+                    action_id=queued.action_id,
+                    provider_id=runtime.id,
+                    provider_kind=runtime.kind,
+                    model=runtime.model,
+                    endpoint_host=urlparse(runtime.endpoint).hostname or "unknown",
+                    started_at=started_at.isoformat(),
+                    finished_at=finished_at.isoformat(),
+                    status="cache_hit" if result.cache_hit else "succeeded",
+                    latency_ms=round((perf_counter() - timer) * 1000),
+                    context_digest=bundle.digest,
+                    context_files=len(bundle.files),
+                    context_bytes=bundle.byte_count,
+                    estimated_input_tokens=result.input_tokens,
+                    estimated_output_tokens=result.output_tokens,
+                    fallback_attempt=attempt,
+                )
+            )
+            if not result.cache_hit:
+                await self._providers.record_runtime_result(runtime, None)
             summary = succeeded.summary.model_copy(
                 update={
-                    "completeness": "partial",
+                    "findings": [*succeeded.summary.findings, *result.findings],
                     "outputs": [
                         *succeeded.summary.outputs,
-                        "AI enhancement unavailable; deterministic result retained.",
+                        (
+                            f"AI enhancement added {len(result.findings)} validated-schema "
+                            f"findings from {len(bundle.files)} pack-specific files."
+                        ),
+                        (
+                            f"Remote context: {bundle.byte_count} bytes, digest "
+                            f"{bundle.digest[:12]}, provider attempt {attempt + 1}."
+                        ),
                     ],
-                    "metrics": {**succeeded.summary.metrics, "aiEnhancementFailed": True},
+                    "metrics": {
+                        **succeeded.summary.metrics,
+                        "aiFindings": len(result.findings),
+                        "aiEnhancementFailed": False,
+                        "aiContextFiles": len(bundle.files),
+                        "aiContextBytes": bundle.byte_count,
+                        "aiEstimatedInputTokens": result.input_tokens,
+                        "aiEstimatedOutputTokens": result.output_tokens,
+                        "aiContextRedactions": bundle.redaction_count,
+                        "aiContextTruncated": bundle.truncated,
+                        "aiFallbackAttempt": attempt,
+                        "aiCacheHit": result.cache_hit,
+                    },
+                    "provenance": succeeded.summary.provenance.model_copy(
+                        update={
+                            "network_used": not result.cache_hit,
+                            "ai_provider": runtime.kind,
+                            "ai_model": runtime.model,
+                        }
+                    ),
                 }
             )
             return HandlerSucceeded(summary=summary, messages=succeeded.messages)
+
+        return self._ai_unavailable(
+            succeeded,
+            (
+                f"All {len(errors)} connected AI provider attempts failed; "
+                "deterministic result retained."
+            ),
+            "AI_PROVIDER_CHAIN_FAILED",
+        )
+
+    @staticmethod
+    def _ai_unavailable(
+        succeeded: HandlerSucceeded, message: str, code: str
+    ) -> HandlerSucceeded:
+        """Preserve deterministic success while surfacing an honest AI gap."""
         summary = succeeded.summary.model_copy(
             update={
-                "findings": [*succeeded.summary.findings, *findings],
-                "outputs": [
-                    *succeeded.summary.outputs,
-                    f"AI enhancement added {len(findings)} structured findings.",
-                ],
+                "completeness": "partial",
+                "outputs": [*succeeded.summary.outputs, message],
                 "metrics": {
                     **succeeded.summary.metrics,
-                    "aiFindings": len(findings),
-                    "aiEnhancementFailed": False,
+                    "aiEnhancementFailed": True,
+                    "aiFailureCode": code,
                 },
-                "provenance": succeeded.summary.provenance.model_copy(
-                    update={"network_used": True}
-                ),
             }
         )
         return HandlerSucceeded(summary=summary, messages=succeeded.messages)

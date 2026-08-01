@@ -36,6 +36,21 @@ provider failure, rate limiting, malformed output, or missing evidence leaves th
 available and marked partial/unavailable. Repeated identical requests reuse only validated finding
 data in memory; prompts, repository context, and credentials are never cached.
 
+Each supported action now builds a different evidence package: changed hunks and callers for PR and
+refactor work, tests and coverage for test work, clustered logs for runtime diagnosis, and manifests
+plus lockfiles for dependency planning. Before a request, **Preview remote context** shows the exact
+eligible files, evidence classes, byte count, estimated tokens, destination host, redaction count,
+truncation state, and digest. If the workspace changes after preview, Open-PR skips the remote call
+and keeps the deterministic result. Settings provides a local daily attempt limit, optional fallback
+through other already-connected providers, and a credential-free per-attempt usage ledger. Token
+counts are marked as estimates and monetary cost remains unknown without a trusted price source.
+
+AI output is accepted only after local schema and evidence validation. Unknown paths, unsupported
+severities, malformed required fields, and fabricated verification claims are rejected; a line claim
+outside the changed hunk is retained only as an unverified general finding. TypeScript/JavaScript
+complexity, exports, references, and documentation use Open-PR's pinned TypeScript compiler AST;
+Python structure uses the standard `ast` parser. Neither analyzer executes reviewed repository code.
+
 ## Action prerequisites
 
 Most actions inspect the selected repository immediately. Actions that depend on evidence not present in the workspace stop as `Blocked` with a specific code instead of inventing a result:
@@ -57,4 +72,4 @@ bun run check
 bun run build
 ```
 
-The API, 30 action contracts, built dashboard, client-side deep links, workspace refresh, persisted job/review state, SSE event replay, provider-secret isolation, staleness, artifact containment, redaction, and optional-input paths are covered by the test suite.
+The API, 30 action contracts, built dashboard, client-side deep links, workspace refresh, persisted job/review state, SSE event replay, provider-secret isolation, staleness, artifact containment, pack-specific context, preview invalidation, provider fallback, daily budgets, AI output rejection, compiler-AST analysis, redaction, and optional-input paths are covered by the test suite.
