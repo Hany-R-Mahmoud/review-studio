@@ -1,0 +1,30 @@
+# Open-PR Product Contract
+
+Open-PR is a local-first repository review control center for developers who need a truthful view of code-change evidence before opening or updating a pull request.
+
+## Core job
+
+Open one local repository, understand its current Git state, run bounded review actions, follow live job evidence, and compose review-ready outputs without allowing the dashboard to mutate source code by default.
+
+## Product truths
+
+- The canonical product and command name is **Open-PR** / `open-pr`.
+- The control plane binds to loopback only and stores local state in SQLite.
+- Every action reports a real capability state: `ready`, `missing_prereq`, or `unconfigured_live`.
+- Demo or unavailable work never masquerades as a successful live analysis.
+- `workspace.inspect` and `workspace.git_status` are real local actions.
+- Jobs expose persisted state and ordered server-sent events.
+- Repository commands use argument arrays with no shell interpolation.
+- External writes require explicit configuration and confirmation; telemetry is off by default.
+
+## Information model
+
+Five lanes organize nine review packs: Change Intelligence, Quality Evidence, Maintainability, Protection & Operations, and Readiness. The Evidence Ribbon connects source, observation, finding, confidence, and decision artifacts across those packs.
+
+## Success criteria
+
+The dashboard starts with one documented command, identifies the current workspace, refreshes Git status to a terminal job state, keeps the jobs list synchronized from SSE, explains unavailable actions, and remains usable by keyboard at desktop and mobile widths.
+
+## Guardrails
+
+Preserve the Evidence Studio structure, the five lane colors, and the review workflow. Do not invent repository facts, system metrics, configured providers, review findings, or successful capabilities.

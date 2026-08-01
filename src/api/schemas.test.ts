@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { analysisSummarySchema, jobEventSchema, providerSchema, workspaceSchema } from './schemas';
+
+describe('API boundary schemas', () => {
+  it('rejects an incomplete workspace payload', () => {
+    // Given
+    const payload: unknown = { repositoryName: 'open-pr' };
+
+    // When
+    const result = workspaceSchema.safeParse(payload);
+
+    // Then
+    assert.equal(result.success, false);
+  });
+
+  it('accepts a terminal status event from the SSE contract', () => {
+    // Given
+    const payload: unknown = {
+      jobId: 'job-1',
+      sequence: 3,
+      timestamp: '2026-08-01T12:00:00Z',
+      type: 'status',
+      level: 'info',
+      progress: 100,
+      message: 'Workspace evidence refreshed',
+    };
+
+    // When
+    const result = jobEventSchema.safeParse(payload);
+
+    // Then
+    assert.equal(result.success, true);
+  });
+
+  it('accepts a normalized live action result', () => {
+    const payload: unknown = {
+      schemaVersion: 1,
+      actionId: 'pr.analyze_local',
+      overview: 'Analyzed one changed file.',
+      completeness: 'complete',
+      metrics: { changedFiles: 1 },
+      findings: [],
+      outputs: ['src/App.tsx'],
+      provenance: {
+        handler: 'open-pr/pr.analyze_local@1',
+        workspace: '/workspace/open-pr',
+        revision: 'abc123',
+        sources: ['git diff --numstat HEAD'],
+        networkUsed: false,
+      },
+    };
+
+    const result = analysisSummarySchema.safeParse(payload);
+
+    assert.equal(result.success, true);
+  });
+
+  it('accepts a provider response with unset optional fields omitted', () => {
+    const result = providerSchema.safeParse({
+      id: 'openai',
+      kind: 'openai',
+      endpoint: 'https://api.openai.com/v1',
+      model: 'gpt-test',
+      status: 'not_configured',
+      isDefault: true,
+      hasCredential: false,
+    });
+
+    assert.equal(result.success, true);
+  });
+});

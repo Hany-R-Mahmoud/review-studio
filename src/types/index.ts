@@ -10,7 +10,7 @@ export type JobStatus =
   | 'unknown'
   | 'stale';
 
-export type HandlerAvailability = 'ready' | 'missing_prereq' | 'unconfigured_live' | 'demo_only';
+export type HandlerAvailability = 'ready' | 'missing_prereq' | 'unconfigured_live';
 
 export interface Workspace {
   id: string;
@@ -22,6 +22,7 @@ export interface Workspace {
   revision: string;
   shortRevision: string;
   dirty: boolean;
+  worktreeDigest: string;
   isGit: boolean;
   lastOpened: string;
   manifests: string[];
@@ -62,7 +63,6 @@ export interface Job {
     worktreeDigest: string;
   };
   handlerVersion: string;
-  demo: boolean;
   queuedAt: string;
   startedAt?: string;
   finishedAt?: string;
@@ -108,7 +108,6 @@ export interface Finding {
   provenance: {
     tool: string;
     ruleId?: string;
-    demo?: boolean;
   };
   status: 'open' | 'resolved' | 'dismissed';
 }
@@ -221,17 +220,47 @@ export interface ReleaseEvaluation {
   createdAt: string;
 }
 
+export type ProviderStatus = 'not_configured' | 'checking' | 'connected' | 'invalid_key' | 'endpoint_unreachable' | 'model_unavailable' | 'protocol_incompatible' | 'rate_limited';
+
+export interface ProviderConfig {
+  id: string;
+  kind: 'openai' | 'anthropic' | 'openai_compatible';
+  endpoint: string;
+  model: string;
+  status: ProviderStatus;
+  isDefault: boolean;
+  hasCredential: boolean;
+  validatedAt?: string;
+  statusMessage?: string;
+}
+
 export interface Settings {
   storagePath: string;
-  retentionDays: number;
-  maxJobsToKeep: number;
   concurrencyLimit: number;
-  theme: 'light' | 'dark' | 'system';
-  githubAdapterConfigured: boolean;
-  githubAccount?: string;
-  aiProvider: 'none' | 'ollama' | 'openai';
-  aiEndpoint?: string;
-  telemetryEnabled: boolean;
+  defaultProviderId?: string;
+  providers: ProviderConfig[];
+}
+
+export interface PersistedFinding {
+  id: string;
+  reviewId: string;
+  payload: Record<string, unknown>;
+  status: 'open' | 'dismissed' | 'resolved' | 'reopened';
+  reason?: string;
+}
+
+export interface PersistedReview {
+  id: string;
+  jobId: string;
+  workspaceId: string;
+  actionId: string;
+  baseRevision: string;
+  headRevision: string;
+  worktreeDigest: string;
+  stale: boolean;
+  createdAt: string;
+  summary: Record<string, unknown>;
+  findings: PersistedFinding[];
 }
 
 export interface APIErrorResponse {

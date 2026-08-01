@@ -1,24 +1,24 @@
-# Codex Integration Handoff Document
+# Open-PR Integration Handoff
 
-## Overview
-RepoDeck Control Center Dashboard provides the local control plane, job execution engine, SSE event streaming, structured visualization framework, and PR review workspace.
+## Current control plane
 
-## Stable Action Contracts & Extension Points
-The following backend action handlers are registered in `server.ts` / action registry:
-- `workspace.inspect` (Real Node/Python filesystem inspection slice)
-- `workspace.git_status` (Real Git status CLI slice via execFile)
-- `pr.*` (PR analysis, diff, heatmaps, dependency graph, GitHub composer)
-- `test.*` (Affected test selection, coverage, failure lab)
-- `lint.*` (Lint quality gate, rules comparison)
-- `complexity.*` (Complexity hotspots, refactor plans)
-- `deadcode.*` & `dependency.*` (Dead code scan, vulnerability audit)
-- `security.*` (Secret scanning, remediation plans)
-- `type.*` & `docs.*` (Type strictness, missing documentation)
-- `runtime.*` (Log importer, error clustering)
-- `verification.*` & `release.*` (Readiness evaluation, receipts)
+Open-PR is one loopback-only FastAPI process. It serves the built React dashboard, inspects the selected repository, persists jobs and event replay in SQLite, and exposes the stable action registry.
 
-## Production Analyzer Handoff Rules
-1. To connect production analyzers in the next phase, replace or decorate the handler function in `server/actions/registry.ts`.
-2. Handlers must accept `(jobId, input, workspace)` and return a typed `JobResult`.
-3. Handlers should emit SSE events using `jobEngine.emitEvent(jobId, event)`.
-4. Handlers must respect path boundaries and not perform unconfirmed mutating git operations.
+- Command: `open-pr --workspace <path> --port <port>`
+- HTTP boundary: `open_pr/api.py`
+- Action registry and capability truth: `open_pr/registry.py`
+- Bounded Git and workspace inspection: `open_pr/repository.py`
+- Job execution and persisted events: `open_pr/jobs.py` and `open_pr/database.py`
+- Frontend boundary validation: `src/api/schemas.ts`
+
+All local read and analysis actions have live handlers. `pr.submit_github_review` remains `unconfigured_live` because it is an external write requiring credentials, immutable PR targeting, preview, and explicit confirmation. The dashboard derives capability states from the backend response.
+
+## Adding a real helper
+
+1. Keep the existing action ID in `open_pr/registry.py` and change its capability only when a real handler and its prerequisites exist.
+2. Add a bounded implementation in `open_pr/jobs.py` or a small dedicated module. Use argument arrays, never shell interpolation, and keep paths inside the selected workspace.
+3. Persist job state and events through `Database`; do not invent frontend-only progress.
+4. Return typed Pydantic contracts and add the corresponding Zod boundary schema before rendering new fields.
+5. Add a failing API test first, then verify both the job record and its SSE replay.
+
+Mutating Git operations and external review submission remain out of scope until the UI can request explicit confirmation and the required provider credentials are configured.

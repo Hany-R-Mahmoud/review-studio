@@ -1,79 +1,66 @@
-import React from 'react';
-import { ActionDefinition } from '../types';
-import { HelpCircle, BookOpen, Key, ShieldCheck, Terminal, Keyboard } from 'lucide-react';
+import { BookOpen, Keyboard, ShieldCheck } from 'lucide-react';
+import { CapabilityBadge } from '../design-system/StatusBadge';
+import type { ActionDefinition } from '../types';
 
 interface HelpViewProps {
   actions: ActionDefinition[];
 }
 
-export const HelpView: React.FC<HelpViewProps> = ({ actions }) => {
+export function HelpView({ actions }: HelpViewProps) {
   return (
-    <div className="space-y-6 max-w-4xl">
-      <div className="border-b border-neutral-200 dark:border-neutral-800 pb-4">
-        <h1 className="text-2xl font-bold text-neutral-900 dark:text-neutral-100 flex items-center gap-2">
-          <HelpCircle className="w-6 h-6 text-purple-600" />
-          <span>Documentation, Trust Model & Action Glossary</span>
-        </h1>
-        <p className="text-xs text-neutral-500">
-          Complete operational reference for RepoDeck local control plane, security boundaries, keyboard shortcuts, and registered review actions.
-        </p>
-      </div>
+    <section className="help-view" aria-labelledby="help-title">
+      <header className="page-heading">
+        <span className="eyebrow">Local control-plane reference</span>
+        <h1 id="help-title">Help and trust model</h1>
+        <p>Operational boundaries, keyboard behavior, and capability truth for every stable action.</p>
+      </header>
 
-      <div className="space-y-6">
-        {/* Principles & Trust Model */}
-        <div className="p-6 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl space-y-3 shadow-xs">
-          <h3 className="font-bold text-sm text-neutral-900 dark:text-neutral-100 flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-emerald-600" />
-            <span>Product Principles & Trust Guarantees</span>
-          </h3>
-
-          <ul className="list-disc list-inside text-xs text-neutral-700 dark:text-neutral-300 space-y-1.5 leading-relaxed">
-            <li><strong className="text-neutral-900 dark:text-white">Local-First & Read-Only Default:</strong> RepoDeck binds only to loopback 127.0.0.1 and never mutates repository source files.</li>
-            <li><strong className="text-neutral-900 dark:text-white">Allowlisted Handler Execution:</strong> Actions accept only predefined schemas and stable action IDs. Arbitrary command execution is strictly forbidden.</li>
-            <li><strong className="text-neutral-900 dark:text-white">Explicit External-Write Preview:</strong> External submissions to GitHub require user preview, credential validation, and explicit confirmation.</li>
-            <li><strong className="text-neutral-900 dark:text-white">Deterministic Demo Fixtures:</strong> Unconfigured live actions run labeled demo fixtures and never present synthetic output as real repository analysis.</li>
+      <div className="help-grid">
+        <section className="help-panel">
+          <div className="help-panel__title">
+            <ShieldCheck aria-hidden="true" />
+            <h2>Trust boundary</h2>
+          </div>
+          <ul className="help-list">
+            <li>The server binds to <code>127.0.0.1</code> only.</li>
+            <li>Live workspace handlers inspect repository state without changing source files.</li>
+            <li>Git is invoked with bounded argument arrays; arbitrary shell commands are not accepted.</li>
+            <li>Unavailable external writes stay disabled until their adapter and confirmation flow exist.</li>
           </ul>
-        </div>
+        </section>
 
-        {/* Keyboard Shortcuts */}
-        <div className="p-6 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl space-y-3 shadow-xs">
-          <h3 className="font-bold text-sm text-neutral-900 dark:text-neutral-100 flex items-center gap-2">
-            <Keyboard className="w-4 h-4 text-purple-600" />
-            <span>Keyboard Shortcuts</span>
-          </h3>
-
-          <div className="grid grid-cols-2 gap-3 text-xs font-mono">
-            <div className="flex items-center justify-between p-2 bg-neutral-50 dark:bg-neutral-950 rounded border border-neutral-200 dark:border-neutral-800">
-              <span>Quick Action Search</span>
-              <kbd className="bg-neutral-200 dark:bg-neutral-800 px-1.5 py-0.5 rounded text-[10px]">⌘K / Ctrl+K</kbd>
-            </div>
-            <div className="flex items-center justify-between p-2 bg-neutral-50 dark:bg-neutral-950 rounded border border-neutral-200 dark:border-neutral-800">
-              <span>Toggle Job Dock</span>
-              <kbd className="bg-neutral-200 dark:bg-neutral-800 px-1.5 py-0.5 rounded text-[10px]">⌘J / Ctrl+J</kbd>
-            </div>
+        <section className="help-panel">
+          <div className="help-panel__title">
+            <Keyboard aria-hidden="true" />
+            <h2>Keyboard</h2>
           </div>
-        </div>
-
-        {/* Action Glossary */}
-        <div className="p-6 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl space-y-4 shadow-xs">
-          <h3 className="font-bold text-sm text-neutral-900 dark:text-neutral-100 flex items-center justify-between">
-            <span>Action Glossary ({actions.length} Registered Actions)</span>
-          </h3>
-
-          <div className="space-y-3 max-h-96 overflow-y-auto">
-            {actions.map((act) => (
-              <div key={act.id} className="p-3 bg-neutral-50 dark:bg-neutral-950 rounded border border-neutral-200 dark:border-neutral-800 text-xs space-y-1">
-                <div className="flex items-center justify-between font-mono">
-                  <span className="font-bold text-purple-600 dark:text-purple-400">{act.id}</span>
-                  <span className="text-[10px] text-neutral-500 uppercase">{act.readWriteClass}</span>
-                </div>
-                <div className="font-semibold text-neutral-900 dark:text-neutral-100">{act.title}</div>
-                <div className="text-neutral-500 text-[11px]">{act.purpose}</div>
-              </div>
-            ))}
-          </div>
-        </div>
+          <dl className="shortcut-list">
+            <div><dt>Action search</dt><dd><kbd>⌘K</kbd> or <kbd>Ctrl K</kbd></dd></div>
+            <div><dt>Close overlay</dt><dd><kbd>Esc</kbd></dd></div>
+            <div><dt>Navigate</dt><dd><kbd>Tab</kbd> and <kbd>Enter</kbd></dd></div>
+          </dl>
+        </section>
       </div>
-    </div>
+
+      <section className="help-panel help-panel--glossary" aria-labelledby="glossary-title">
+        <div className="help-panel__title">
+          <BookOpen aria-hidden="true" />
+          <h2 id="glossary-title">Action glossary</h2>
+          <span>{actions.length} registered</span>
+        </div>
+        <div className="glossary-list">
+          {actions.map((action) => (
+            <article className="glossary-row" key={action.id}>
+              <div>
+                <code>{action.id}</code>
+                <strong>{action.title}</strong>
+                <p>{action.purpose}</p>
+              </div>
+              <CapabilityBadge status={action.handlerStatus} />
+            </article>
+          ))}
+        </div>
+      </section>
+    </section>
   );
-};
+}

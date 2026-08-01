@@ -1,0 +1,410 @@
+"""Open-PR HTTP boundary."""
+
+import asyncio
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import ClassVar, override
+
+import orjson
+from anyio.to_thread import run_sync
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from platformdirs import user_data_path
+from pydantic import BaseModel, ConfigDict
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.status import HTTP_404_NOT_FOUND
+from starlette.types import Receive, Scope, Send
+
+from open_pr.artifacts import render_review_markdown, save_workspace_copy, write_artifact
+from open_pr.database import Database
+from open_pr.jobs import ActionNotFoundError, JobService
+from open_pr.providers import CredentialStore, KeyringCredentialStore, ProviderService
+from open_pr.registry import list_actions
+from open_pr.repository import inspect_workspace
+from open_pr.schemas import (
+    ActionResponse,
+    ArtifactResponse,
+    CreateJobRequest,
+    FindingPatchRequest,
+    JobResponse,
+    ProviderResponse,
+    ProviderWriteRequest,
+    RefreshResponse,
+    ReviewFileRequest,
+    ReviewFindingResponse,
+    ReviewSessionResponse,
+    SettingsPatchRequest,
+    SettingsResponse,
+    WorkspaceResponse,
+)
+
+
+class HealthResponse(BaseModel):
+    """Public service identity."""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    status: str
+    name: str
+    version: str
+
+
+class DashboardStaticFiles(StaticFiles):
+    """Serve the dashboard entry point for client-side history routes."""
+
+    @override
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Reject unsupported WebSockets before Starlette's HTTP-only assertion."""
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        await super().__call__(scope, receive, send)
+
+    @override
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        """Fall back to index.html without masking unknown API routes."""
+        try:
+            return await super().get_response(path, scope)
+        except StarletteHTTPException as error:
+            if error.status_code != HTTP_404_NOT_FOUND or path.startswith("api/"):
+                raise
+            return await super().get_response("index.html", scope)
+
+
+def register_workspace_routes(application: FastAPI, root: Path, jobs: JobService) -> None:
+    """Register health, workspace, action, and refresh contracts."""
+
+    async def _health() -> HealthResponse:
+        return HealthResponse(status="ok", name="Open-PR", version="0.1.0")
+
+    async def _current_workspace() -> WorkspaceResponse:
+        return await run_sync(inspect_workspace, root)
+
+    async def _actions() -> list[ActionResponse]:
+        return list_actions()
+
+    async def _refresh_workspace() -> RefreshResponse:
+        job = await jobs.create("workspace.git_status", {})
+        _ = await jobs.wait(job.id)
+        workspace = await run_sync(inspect_workspace, root)
+        return RefreshResponse(
+            message="Workspace refresh completed", job_id=job.id, workspace=workspace
+        )
+
+    application.add_api_route("/api/health", _health, methods=["GET"])
+    application.add_api_route("/api/workspaces/current", _current_workspace, methods=["GET"])
+    application.add_api_route("/api/actions", _actions, methods=["GET"])
+    application.add_api_route("/api/workspaces/refresh", _refresh_workspace, methods=["POST"])
+
+
+def register_job_routes(  # noqa: C901
+    application: FastAPI, database: Database, jobs: JobService
+) -> None:
+    """Register persisted job and SSE contracts."""
+
+    async def _create_job(payload: CreateJobRequest) -> JobResponse:
+        try:
+            return await jobs.create(payload.action_id, payload.input)
+        except ActionNotFoundError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+
+    async def _all_jobs() -> list[JobResponse]:
+        return await database.list_jobs()
+
+    async def _get_job(job_id: str) -> JobResponse:
+        job = await database.get_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return job
+
+    async def _job_events(job_id: str) -> StreamingResponse:
+        if await database.get_job(job_id) is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+
+        async def stream() -> AsyncIterator[bytes]:
+            last_sequence = 0
+            while True:
+                events = await database.list_events(job_id)
+                for event in events:
+                    if event.sequence <= last_sequence:
+                        continue
+                    last_sequence = event.sequence
+                    yield b"data: " + orjson.dumps(event.model_dump(by_alias=True)) + b"\n\n"
+                job = await database.get_job(job_id)
+                if job is None or job.status in {"succeeded", "failed", "cancelled", "blocked"}:
+                    break
+                await asyncio.sleep(0.15)
+
+        return StreamingResponse(stream(), media_type="text/event-stream")
+
+    application.add_api_route(
+        "/api/jobs",
+        _create_job,
+        methods=["POST"],
+        status_code=202,
+        response_model_exclude_none=True,
+    )
+    application.add_api_route(
+        "/api/jobs", _all_jobs, methods=["GET"], response_model_exclude_none=True
+    )
+    application.add_api_route(
+        "/api/jobs/{job_id}",
+        _get_job,
+        methods=["GET"],
+        response_model_exclude_none=True,
+    )
+    application.add_api_route("/api/jobs/{job_id}/events", _job_events, methods=["GET"])
+
+    async def _cancel_job(job_id: str) -> JobResponse:
+        job = await jobs.cancel(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return job
+
+    async def _retry_job(job_id: str) -> JobResponse:
+        job = await jobs.retry(job_id)
+        if job is None:
+            raise HTTPException(status_code=409, detail="Only terminal jobs can be retried")
+        return job
+
+    application.add_api_route("/api/jobs/{job_id}/cancel", _cancel_job, methods=["POST"])
+    application.add_api_route(
+        "/api/jobs/{job_id}/retry", _retry_job, methods=["POST"], status_code=202
+    )
+
+
+def register_settings_routes(  # noqa: C901
+    application: FastAPI,
+    database: Database,
+    providers: ProviderService,
+    jobs: JobService,
+    storage_root: Path,
+) -> None:
+    """Register safe provider configuration and validation contracts."""
+
+    async def _settings() -> SettingsResponse:
+        provider_list = await database.list_providers()
+        default = next((provider.id for provider in provider_list if provider.is_default), None)
+        concurrency = int(await database.get_setting("concurrency_limit", "2"))
+        return SettingsResponse(
+            storage_path=str(storage_root),
+            concurrency_limit=concurrency,
+            default_provider_id=default,
+            providers=provider_list,
+        )
+
+    async def _patch_settings(payload: SettingsPatchRequest) -> SettingsResponse:
+        if payload.concurrency_limit is not None:
+            await database.set_setting("concurrency_limit", str(payload.concurrency_limit))
+            jobs.set_concurrency(payload.concurrency_limit)
+        if payload.default_provider_id is not None:
+            provider = await database.get_provider(payload.default_provider_id)
+            if provider is None:
+                raise HTTPException(status_code=404, detail="Provider not found")
+            await database.save_provider(provider.model_copy(update={"is_default": True}))
+        return await _settings()
+
+    async def _configure_provider(
+        provider_id: str, payload: ProviderWriteRequest
+    ) -> ProviderResponse:
+        try:
+            return await providers.configure(provider_id, payload)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+    async def _validate_provider(provider_id: str) -> ProviderResponse:
+        provider = await providers.validate(provider_id)
+        if provider is None:
+            raise HTTPException(status_code=404, detail="Provider not found")
+        return provider
+
+    async def _delete_provider(provider_id: str) -> Response:
+        provider = await providers.delete_credential(provider_id)
+        if provider is None:
+            raise HTTPException(status_code=404, detail="Provider not found")
+        return Response(status_code=204)
+
+    application.add_api_route(
+        "/api/settings",
+        _settings,
+        methods=["GET"],
+        response_model_exclude_none=True,
+    )
+    application.add_api_route(
+        "/api/settings",
+        _patch_settings,
+        methods=["PATCH"],
+        response_model_exclude_none=True,
+    )
+    application.add_api_route(
+        "/api/providers/{provider_id}",
+        _configure_provider,
+        methods=["PUT"],
+        response_model_exclude_none=True,
+    )
+    application.add_api_route(
+        "/api/providers/{provider_id}/validate",
+        _validate_provider,
+        methods=["POST"],
+        response_model_exclude_none=True,
+    )
+    application.add_api_route(
+        "/api/providers/{provider_id}/credential", _delete_provider, methods=["DELETE"]
+    )
+
+
+def register_review_routes(  # noqa: C901
+    application: FastAPI,
+    database: Database,
+    jobs: JobService,
+    workspace_root: Path,
+    artifact_root: Path,
+) -> None:
+    """Register persisted review, finding, and artifact contracts."""
+
+    async def _get_review(review_id: str) -> ReviewSessionResponse:
+        workspace = await run_sync(inspect_workspace, workspace_root)
+        review = await database.get_review(review_id, current_digest=workspace.worktree_digest)
+        if review is None:
+            raise HTTPException(status_code=404, detail="Review not found")
+        return review
+
+    async def _patch_finding(
+        review_id: str, finding_id: str, payload: FindingPatchRequest
+    ) -> ReviewFindingResponse:
+        finding = await database.update_finding(
+            review_id, finding_id, payload.status, payload.reason
+        )
+        if finding is None:
+            raise HTTPException(status_code=404, detail="Finding not found")
+        return finding
+
+    async def _create_review_file(review_id: str, payload: ReviewFileRequest) -> ArtifactResponse:
+        review = await _get_review(review_id)
+        markdown = render_review_markdown(review)
+        artifact = write_artifact(
+            artifact_root,
+            job_id=review.job_id,
+            review_id=review.id,
+            name=f"open-pr-review-{review.head_revision[:7]}.md",
+            media_type="text/markdown",
+            content=markdown,
+        )
+        await database.save_artifact(artifact)
+        workspace_path: str | None = None
+        if payload.save_to_workspace:
+            workspace_copy = await run_sync(save_workspace_copy, workspace_root, review, markdown)
+            workspace_path = str(workspace_copy.relative_to(workspace_root))
+        _ = await jobs.record_completed_write(
+            "pr.create_review_file",
+            {"reviewId": review.id, "saveToWorkspace": payload.save_to_workspace},
+            {
+                "artifactId": artifact.id,
+                "artifactSha256": artifact.sha256,
+                "workspacePath": workspace_path,
+            },
+        )
+        return artifact
+
+    async def _download_artifact(artifact_id: str) -> FileResponse:
+        artifact = await database.get_artifact(artifact_id)
+        if artifact is None:
+            raise HTTPException(status_code=404, detail="Artifact not found")
+        path = Path(artifact.storage_path).resolve()  # noqa: ASYNC240
+        try:
+            _ = path.relative_to(artifact_root.resolve())  # noqa: ASYNC240
+        except ValueError as error:
+            raise HTTPException(
+                status_code=409, detail="Artifact path is outside storage"
+            ) from error
+        if not path.is_file():
+            raise HTTPException(status_code=410, detail="Artifact file is no longer available")
+        return FileResponse(path, media_type=artifact.media_type, filename=artifact.name)
+
+    application.add_api_route("/api/reviews/{review_id}", _get_review, methods=["GET"])
+    application.add_api_route(
+        "/api/reviews/{review_id}/findings/{finding_id}", _patch_finding, methods=["PATCH"]
+    )
+    application.add_api_route(
+        "/api/reviews/{review_id}/review-file", _create_review_file, methods=["POST"]
+    )
+    application.add_api_route(
+        "/api/artifacts/{artifact_id}/download", _download_artifact, methods=["GET"]
+    )
+
+
+def create_app(
+    workspace_root: Path | None = None,
+    database_path: Path | None = None,
+    static_directory: Path | None = None,
+    artifact_directory: Path | None = None,
+    credential_store: CredentialStore | None = None,
+) -> FastAPI:
+    """Create the local Open-PR API."""
+    root = (workspace_root or Path.cwd()).resolve(strict=True)
+    storage_root = user_data_path("open-pr")
+    data_path = database_path or storage_root / "open-pr.sqlite3"
+    data_path.parent.mkdir(parents=True, exist_ok=True)
+    artifact_root = (artifact_directory or storage_root / "artifacts").resolve()
+    artifact_root.mkdir(parents=True, exist_ok=True)
+    database = Database(data_path)
+    providers = ProviderService(database, credential_store or KeyringCredentialStore())
+    jobs = JobService(database, root, artifact_root, providers)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
+        await database.initialize()
+        jobs.set_concurrency(int(await database.get_setting("concurrency_limit", "2")))
+        await jobs.initialize()
+        yield
+        await jobs.shutdown()
+        await database.dispose()
+
+    application = FastAPI(title="Open-PR", lifespan=lifespan)
+    application.add_middleware(
+        TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"]
+    )
+
+    async def protect_mutations(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            origin = request.headers.get("origin")
+            if origin is not None:
+                parsed = origin.removeprefix("http://").removeprefix("https://")
+                if parsed.split(":", maxsplit=1)[0] not in {"127.0.0.1", "localhost", "testserver"}:
+                    return Response("Untrusted mutation origin", status_code=403)
+        return await call_next(request)
+
+    _ = application.middleware("http")(protect_mutations)
+
+    register_workspace_routes(application, root, jobs)
+    register_job_routes(application, database, jobs)
+    register_settings_routes(application, database, providers, jobs, storage_root)
+    register_review_routes(application, database, jobs, root, artifact_root)
+
+    package_root = Path(__file__).resolve().parent
+    dashboard_candidates = (
+        static_directory,
+        package_root / "static",
+        package_root.parent / "build" / "dashboard",
+    )
+    dashboard_directory = next(
+        (
+            candidate
+            for candidate in dashboard_candidates
+            if candidate is not None and candidate.is_dir()
+        ),
+        package_root / "static",
+    )
+    if dashboard_directory.is_dir():
+        application.mount(
+            "/",
+            DashboardStaticFiles(directory=dashboard_directory, html=True),
+            name="dashboard",
+        )
+
+    return application

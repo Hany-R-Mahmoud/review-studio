@@ -1,217 +1,249 @@
-import React, { useState, useEffect } from 'react';
-import { Job, JobEvent, Finding, VisualizationData, Artifact } from '../types';
-import { StatusBadge } from '../design-system/StatusBadge';
+import { ArrowLeft, Download, FileText, RotateCcw, Square, Terminal } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { api } from '../api/client';
-import {
-  Terminal,
-  RotateCcw,
-  XCircle,
-  Download,
-  Copy,
-  Search,
-  Check,
-  FileText,
-  ShieldCheck,
-} from 'lucide-react';
+import { analysisSummarySchema } from '../api/schemas';
+import { StatusBadge } from '../design-system/StatusBadge';
+import type { Job, JobEvent, PersistedReview } from '../types';
 
 interface JobDetailProps {
   job: Job | null;
-  onRetryJob: (id: string) => void;
-  onCancelJob: (id: string) => void;
+  onBack: () => void;
+  onCancel: () => void;
+  onRetry: () => void;
 }
 
-export const JobDetail: React.FC<JobDetailProps> = ({ job, onRetryJob, onCancelJob }) => {
+function downloadHref(mediaType: string, contents: string) {
+  return `data:${mediaType};charset=utf-8,${encodeURIComponent(contents)}`;
+}
+
+export function JobDetail({ job, onBack, onCancel, onRetry }: JobDetailProps) {
   const [events, setEvents] = useState<JobEvent[]>([]);
-  const [findings, setFindings] = useState<Finding[]>([]);
-  const [visualizations, setVisualizations] = useState<VisualizationData[]>([]);
-  const [artifacts, setArtifacts] = useState<Artifact[]>([]);
-  const [activeTab, setActiveTab] = useState<'all' | 'stdout' | 'stderr' | 'warnings'>('all');
-  const [searchTerm, setSearchTerm] = useState('');
-  const [isCopied, setIsCopied] = useState(false);
+  const [review, setReview] = useState<PersistedReview | null>(null);
+  const [artifactMessage, setArtifactMessage] = useState<string | null>(null);
+  const [filters, setFilters] = useState({ severity: '', category: '', confidence: '', verification: '', file: '', status: '' });
+  const parsedSummary = analysisSummarySchema.safeParse(job?.summary);
+  const analysis = parsedSummary.success ? parsedSummary.data : undefined;
+  const filteredFindings = analysis?.findings.filter((finding) => {
+    const status = review?.findings.find((item) => item.id === finding.id)?.status ?? finding.status;
+    return (!filters.severity || finding.severity === filters.severity)
+      && (!filters.category || finding.category.toLowerCase().includes(filters.category.toLowerCase()))
+      && (!filters.confidence || finding.confidence === filters.confidence)
+      && (!filters.verification || finding.verificationState === filters.verification)
+      && (!filters.file || (finding.path ?? '').toLowerCase().includes(filters.file.toLowerCase()))
+      && (!filters.status || status === filters.status);
+  }) ?? [];
 
   useEffect(() => {
-    if (!job) return;
-
-    // Fetch findings, visuals, artifacts
-    api.fetchFindings(job.id).then(setFindings).catch(console.error);
-    api.fetchVisualizations(job.id).then(setVisualizations).catch(console.error);
-    api.fetchArtifacts(job.id).then(setArtifacts).catch(console.error);
-
-    // Subscribe to live SSE events
-    const unsubscribe = api.subscribeJobEvents(job.id, (evt) => {
-      setEvents((prev) => [...prev, evt]);
+    setEvents([]);
+    if (!job) return undefined;
+    return api.subscribeJobEvents(job.id, (event) => {
+      setEvents((current) =>
+        current.some((candidate) => candidate.sequence === event.sequence)
+          ? current
+          : [...current, event],
+      );
     });
-
-    return () => unsubscribe();
   }, [job?.id]);
 
-  if (!job) {
-    return <div className="p-8 text-center text-neutral-400">Job not found.</div>;
-  }
+  useEffect(() => {
+    if (!analysis?.reviewSessionId) { setReview(null); return; }
+    void api.fetchReview(analysis.reviewSessionId).then(setReview).catch(() => setReview(null));
+  }, [analysis?.reviewSessionId]);
 
-  const filteredEvents = events.filter((e) => {
-    if (activeTab === 'stdout') return e.type === 'stdout';
-    if (activeTab === 'stderr') return e.type === 'stderr' || e.level === 'error';
-    if (activeTab === 'warnings') return e.type === 'warning' || e.level === 'warning';
-    return true;
-  }).filter((e) => !searchTerm || e.message.toLowerCase().includes(searchTerm.toLowerCase()));
-
-  const handleCopyConsole = () => {
-    const text = filteredEvents.map((e) => `[${e.timestamp}] [${e.type.toUpperCase()}] ${e.message}`).join('\n');
-    navigator.clipboard.writeText(text);
-    setIsCopied(true);
-    setTimeout(() => setIsCopied(false), 2000);
+  const createReviewFile = async (saveToWorkspace: boolean) => {
+    if (!analysis?.reviewSessionId) return;
+    const artifact = await api.createReviewFile(analysis.reviewSessionId, saveToWorkspace);
+    setArtifactMessage(saveToWorkspace ? `Workspace copy created: ${artifact.name}` : `Review file created: ${artifact.name}`);
+    if (!saveToWorkspace) window.location.assign(`/api/artifacts/${encodeURIComponent(artifact.id)}/download`);
   };
 
+  const triageFinding = async (findingId: string, status: 'dismissed' | 'reopened') => {
+    if (!review) return;
+    const reason = status === 'dismissed'
+      ? window.prompt('Local dismissal reason (stored with this review):') ?? undefined
+      : undefined;
+    const updated = await api.updateFinding(review.id, findingId, status, reason);
+    setReview((current) => current ? {
+      ...current,
+      findings: current.findings.map((finding) => finding.id === findingId ? updated : finding),
+    } : current);
+  };
+
+  if (!job) {
+    return (
+      <section className="empty-state empty-state--panel">
+        <h1>Job not found</h1>
+        <button className="button" onClick={onBack}>Back to overview</button>
+      </section>
+    );
+  }
+
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl p-6 space-y-4 shadow-xs">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2 mb-1">
-              <span className="font-mono text-xs font-bold text-purple-600 dark:text-purple-400">
-                {job.actionId}
-              </span>
-              <span className="font-mono text-xs text-neutral-400">ID: {job.id}</span>
-              <StatusBadge status={job.status} />
-            </div>
-            <h1 className="text-xl font-bold text-neutral-900 dark:text-neutral-100">
-              Job Execution Detail & Live Stream
-            </h1>
-          </div>
-
-          <div className="flex items-center gap-2">
-            {job.status === 'running' || job.status === 'queued' ? (
-              <button
-                onClick={() => onCancelJob(job.id)}
-                className="px-4 py-2 rounded bg-red-600 text-white font-semibold text-xs hover:bg-red-700 flex items-center gap-1.5"
-              >
-                <XCircle className="w-4 h-4" />
-                <span>Cancel Job</span>
-              </button>
-            ) : (
-              <button
-                onClick={() => onRetryJob(job.id)}
-                className="px-4 py-2 rounded bg-neutral-950 text-white dark:bg-white dark:text-neutral-950 font-bold text-xs hover:bg-neutral-800 flex items-center gap-1.5"
-              >
-                <RotateCcw className="w-4 h-4" />
-                <span>Retry Job</span>
-              </button>
-            )}
-          </div>
+    <div className="job-detail">
+      <button className="text-button text-button--back" onClick={onBack}>
+        <ArrowLeft aria-hidden="true" /> Back to overview
+      </button>
+      <header className="job-detail__header">
+        <div>
+          <span className="eyebrow mono">{job.actionId}</span>
+          <h1>Execution evidence</h1>
+          <p className="mono">{job.id}</p>
         </div>
+        <StatusBadge status={job.status} />
+      </header>
 
-        {/* Technical Metadata */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 p-3 bg-neutral-50 dark:bg-neutral-950 rounded font-mono text-xs">
-          <div>Phase: <span className="font-bold text-neutral-900 dark:text-neutral-100">{job.phase}</span></div>
-          <div>Progress: <span className="font-bold">{job.progress}%</span></div>
-          <div>Handler Version: <span className="font-bold">{job.handlerVersion}</span></div>
-          <div>Mode: <span className="font-bold text-purple-600">{job.demo ? 'Demo Fixture' : 'Live Slice'}</span></div>
-        </div>
+      <div className="repo-hero__actions">
+        {(job.status === 'queued' || job.status === 'running') && <button className="button" onClick={onCancel}><Square aria-hidden="true" /> Cancel</button>}
+        {['succeeded', 'failed', 'cancelled', 'blocked'].includes(job.status) && <button className="button" onClick={onRetry}><RotateCcw aria-hidden="true" /> Retry</button>}
       </div>
 
-      {/* Structured Findings if any */}
-      {findings.length > 0 && (
-        <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl p-6 space-y-3">
-          <h3 className="font-bold text-sm">Discovered Findings ({findings.length})</h3>
-          <div className="space-y-2">
-            {findings.map((f) => (
-              <div key={f.id} className="p-3 bg-neutral-50 dark:bg-neutral-950 rounded border border-neutral-200 dark:border-neutral-800 text-xs flex items-center justify-between">
-                <div>
-                  <span className="font-bold text-neutral-900 dark:text-neutral-100">{f.title}</span>
-                  <p className="text-neutral-500 text-[11px]">{f.explanation}</p>
-                </div>
-                <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">
-                  {f.severity.toUpperCase()}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
+      <dl className="job-facts">
+        <div><dt>Phase</dt><dd>{job.phase}</dd></div>
+        <div><dt>Progress</dt><dd>{job.progress}%</dd></div>
+        <div><dt>Branch</dt><dd className="mono">{job.repositoryState.branch}</dd></div>
+        <div><dt>Revision</dt><dd className="mono">{job.repositoryState.revision.slice(0, 12)}</dd></div>
+        <div><dt>Executor</dt><dd>Live local handler</dd></div>
+        <div><dt>Queued</dt><dd>{new Date(job.queuedAt).toLocaleString()}</dd></div>
+      </dl>
+
+      {job.errorMessage && (
+        <section className="error-banner" role="alert">
+          <strong>{job.errorCode ?? 'Job blocked'}</strong>
+          <span>{job.errorMessage}</span>
+        </section>
       )}
 
-      {/* Execution Transcript Console */}
-      <div className="bg-neutral-950 text-neutral-200 border border-neutral-800 rounded-xl overflow-hidden flex flex-col min-h-[420px]">
-        {/* Console Toolbar */}
-        <div className="p-3 bg-neutral-900 border-b border-neutral-800 flex flex-wrap items-center justify-between gap-3 text-xs font-mono">
-          <div className="flex items-center gap-2">
-            <Terminal className="w-4 h-4 text-emerald-400" />
-            <span className="font-bold text-white">Execution Transcript</span>
-            <span className="text-neutral-400">({events.length} events)</span>
-          </div>
-
-          <div className="flex items-center gap-2">
-            {(['all', 'stdout', 'stderr', 'warnings'] as const).map((t) => (
-              <button
-                key={t}
-                onClick={() => setActiveTab(t)}
-                className={`px-2.5 py-1 rounded text-[11px] uppercase font-bold transition-colors ${
-                  activeTab === t ? 'bg-emerald-500 text-neutral-950' : 'bg-neutral-800 text-neutral-400 hover:text-white'
-                }`}
-              >
-                {t}
-              </button>
-            ))}
-
-            <div className="flex items-center bg-neutral-800 px-2 py-1 rounded">
-              <Search className="w-3.5 h-3.5 text-neutral-400 mr-1" />
-              <input
-                type="text"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Filter logs..."
-                className="bg-transparent text-xs text-white placeholder-neutral-500 focus:outline-none w-28"
-              />
+      {analysis && (
+        <section className="evidence-panel">
+          <div className="panel-heading">
+            <div>
+              <span className="eyebrow">Normalized result</span>
+              <h2>Result evidence</h2>
             </div>
-
-            <button
-              onClick={handleCopyConsole}
-              className="p-1.5 rounded bg-neutral-800 hover:bg-neutral-700 text-neutral-300 transition-colors flex items-center gap-1"
-              title="Copy Console Output"
-            >
-              {isCopied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-            </button>
+            <span className="mono">{analysis.completeness}</span>
           </div>
-        </div>
-
-        {/* Console Output Window */}
-        <div className="flex-1 p-4 font-mono text-xs overflow-y-auto space-y-1.5 leading-relaxed">
-          {filteredEvents.length === 0 ? (
-            <div className="text-neutral-600 italic">No log stream output available for active filter.</div>
-          ) : (
-            filteredEvents.map((e, idx) => (
-              <div key={idx} className="flex items-start gap-3 hover:bg-neutral-900/60 p-0.5 rounded">
-                <span className="text-neutral-500 text-[10px] shrink-0 pt-0.5">
-                  [{new Date(e.timestamp).toLocaleTimeString()}]
-                </span>
-                <span
-                  className={`px-1.5 py-0.2 text-[10px] rounded uppercase font-bold shrink-0 ${
-                    e.type === 'stderr' || e.level === 'error'
-                      ? 'bg-red-950 text-red-400 border border-red-800'
-                      : e.type === 'warning' || e.level === 'warning'
-                      ? 'bg-amber-950 text-amber-400 border border-amber-800'
-                      : 'bg-neutral-800 text-neutral-400'
-                  }`}
-                >
-                  {e.type}
-                </span>
-                <span
-                  className={
-                    e.type === 'stderr' || e.level === 'error'
-                      ? 'text-red-300'
-                      : e.type === 'warning'
-                      ? 'text-amber-300'
-                      : 'text-neutral-200'
-                  }
-                >
-                  {e.message}
-                </span>
+          <p className="result-overview">{analysis.overview}</p>
+          {review?.stale && <div className="error-banner" role="alert"><strong>Stale review</strong><span>The worktree changed after this evidence snapshot.</span></div>}
+          <dl className="result-metrics">
+            {Object.entries(analysis.metrics).map(([label, value]) => (
+              <div key={label}><dt>{label}</dt><dd>{String(value)}</dd></div>
+            ))}
+          </dl>
+          {analysis.findings.length > 0 && (
+            <div className="result-block">
+              <h3>Finding ledger</h3>
+              <div className="finding-filters" aria-label="Finding filters">
+                <select aria-label="Severity" value={filters.severity} onChange={(event) => setFilters({ ...filters, severity: event.target.value })}><option value="">All severities</option>{['critical', 'high', 'medium', 'low', 'info'].map((value) => <option key={value}>{value}</option>)}</select>
+                <input aria-label="Category" placeholder="Category" value={filters.category} onChange={(event) => setFilters({ ...filters, category: event.target.value })} />
+                <select aria-label="Confidence" value={filters.confidence} onChange={(event) => setFilters({ ...filters, confidence: event.target.value })}><option value="">All confidence</option>{['verified', 'inferred', 'unknown'].map((value) => <option key={value}>{value}</option>)}</select>
+                <select aria-label="Verification" value={filters.verification} onChange={(event) => setFilters({ ...filters, verification: event.target.value })}><option value="">All verification</option>{['verified', 'unverified', 'unknown'].map((value) => <option key={value}>{value}</option>)}</select>
+                <input aria-label="File" placeholder="File" value={filters.file} onChange={(event) => setFilters({ ...filters, file: event.target.value })} />
+                <select aria-label="Status" value={filters.status} onChange={(event) => setFilters({ ...filters, status: event.target.value })}><option value="">All statuses</option>{['open', 'dismissed', 'resolved', 'reopened'].map((value) => <option key={value}>{value}</option>)}</select>
               </div>
-            ))
+              <ul className="result-list">
+                {filteredFindings.map((finding) => (
+                  <li key={finding.id}>
+                    <strong>[{finding.severity.toUpperCase()}] {finding.title}</strong>
+                    <span>{finding.explanation}</span>
+                    {finding.path && <code>{finding.path}{finding.line ? `:${finding.line}` : ''}</code>}
+                    {finding.codeSnippet && <pre>{finding.codeSnippet}</pre>}
+                    <small>{finding.verificationState} · {finding.confidence} confidence · {finding.status}</small>
+                    <span><b>Impact:</b> {finding.impact}</span>
+                    <span><b>Recommendation:</b> {finding.recommendation}</span>
+                    {review && (() => {
+                      const persisted = review.findings.find((item) => item.id === finding.id);
+                      return persisted?.status === 'dismissed'
+                        ? <button className="text-button" onClick={() => void triageFinding(finding.id, 'reopened')}>Reopen finding</button>
+                        : <button className="text-button" onClick={() => void triageFinding(finding.id, 'dismissed')}>Dismiss locally</button>;
+                    })()}
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
+          {analysis.artifacts.length > 0 && (
+            <div className="result-block"><h3>Artifact ledger</h3><ul className="result-list">{analysis.artifacts.map((artifact) => <li key={artifact.id}><strong>{artifact.name}</strong><span>{artifact.mediaType} · {artifact.sizeBytes} bytes · sha256 {artifact.sha256.slice(0, 12)}</span><a className="text-button" href={`/api/artifacts/${encodeURIComponent(artifact.id)}/download`}><Download aria-hidden="true" /> Download</a></li>)}</ul></div>
+          )}
+          {analysis.reviewSessionId && (
+            <div className="report-downloads" aria-label="Review file actions">
+              <button className="button button--primary" onClick={() => void createReviewFile(false)}><Download aria-hidden="true" /> Download review Markdown</button>
+              <button className="button" onClick={() => void createReviewFile(true)}><FileText aria-hidden="true" /> Save copy to workspace</button>
+            </div>
+          )}
+          {artifactMessage && <p className="availability-note" role="status">{artifactMessage}</p>}
+          {analysis.outputs.length > 0 && job.actionId !== 'pr.export_report' && (
+            <div className="result-block">
+              <h3>Outputs</h3>
+              <ul className="result-list result-list--outputs">
+                {analysis.outputs.map((output, index) => <li key={`${index}-${output}`}>{output}</li>)}
+              </ul>
+            </div>
+          )}
+          {job.actionId === 'pr.export_report' && analysis.outputs.length >= 2 && (
+            <div className="report-downloads" aria-label="Report downloads">
+              <a
+                className="button"
+                download={`open-pr-${job.id}.json`}
+                href={downloadHref(
+                'application/json',
+                JSON.stringify(analysis, null, 2),
+                )}
+              ><Download aria-hidden="true" /> JSON</a>
+              <a
+                className="button"
+                download={`open-pr-${job.id}.md`}
+                href={downloadHref(
+                'text/markdown',
+                analysis.outputs[0],
+                )}
+              ><Download aria-hidden="true" /> Markdown</a>
+              <a
+                className="button"
+                download={`open-pr-${job.id}.html`}
+                href={downloadHref(
+                'text/html',
+                analysis.outputs[1],
+                )}
+              ><Download aria-hidden="true" /> HTML</a>
+            </div>
+          )}
+          <details className="result-provenance">
+            <summary>Provenance</summary>
+            <p className="mono">{analysis.provenance.handler}</p>
+            <p className="mono">Revision {analysis.provenance.revision}</p>
+            <p className="mono">Worktree {analysis.provenance.worktreeDigest ?? job.repositoryState.worktreeDigest}</p>
+            {analysis.provenance.aiProvider && <p className="mono">AI {analysis.provenance.aiProvider} · {analysis.provenance.aiModel}</p>}
+            <ul>{analysis.provenance.sources.map((source) => <li key={source}>{source}</li>)}</ul>
+          </details>
+        </section>
+      )}
+
+      {job.summary && !analysis && (
+        <section className="evidence-panel">
+          <div className="panel-heading"><h2>Result snapshot</h2></div>
+          <pre>{JSON.stringify(job.summary, null, 2)}</pre>
+        </section>
+      )}
+
+      <section className="event-panel" aria-labelledby="events-title">
+        <div className="panel-heading">
+          <h2 id="events-title"><Terminal aria-hidden="true" /> Event stream</h2>
+          <span>{events.length}</span>
         </div>
-      </div>
+        {events.length === 0 ? (
+          <p className="empty-state">Waiting for persisted events…</p>
+        ) : (
+          <ol className="event-list">
+            {events.map((event) => (
+              <li key={event.sequence}>
+                <span className="mono">{String(event.sequence).padStart(2, '0')}</span>
+                <span>{event.message}</span>
+                <span>{event.progress ?? '—'}%</span>
+              </li>
+            ))}
+          </ol>
+        )}
+      </section>
     </div>
   );
-};
+}

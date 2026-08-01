@@ -1,193 +1,175 @@
-import {
-  Workspace,
+import type { z } from 'zod';
+import type {
   ActionDefinition,
   Job,
   JobEvent,
-  Finding,
-  VisualizationData,
-  Artifact,
-  ReviewSession,
-  CommentDraft,
   ReviewSubmissionPreview,
+  PersistedFinding,
+  PersistedReview,
+  ProviderConfig,
   Settings,
+  Workspace,
 } from '../types';
+import {
+  actionSchema,
+  artifactSchema,
+  errorSchema,
+  jobEventSchema,
+  jobSchema,
+  refreshSchema,
+  providerSchema,
+  reviewFindingSchema,
+  reviewSessionSchema,
+  settingsSchema,
+  workspaceSchema,
+} from './schemas';
 
-async function handleResponse<T>(res: Response): Promise<T> {
-  if (!res.ok) {
-    let errData;
-    try {
-      errData = await res.json();
-    } catch {
-      errData = { error: { message: `HTTP Error ${res.status}` } };
-    }
-    throw new Error(errData.error?.message || `Request failed with status ${res.status}`);
+type RefreshResult = z.infer<typeof refreshSchema>;
+
+async function readJson(response: Response): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch {
+    return undefined;
   }
-  return res.json();
+}
+
+async function parseResponse<T>(response: Response, schema: z.ZodType<T>): Promise<T> {
+  const payload = await readJson(response);
+  if (!response.ok) {
+    const parsedError = errorSchema.safeParse(payload);
+    const message = parsedError.success
+      ? parsedError.data.error?.message ?? parsedError.data.detail
+      : undefined;
+    throw new Error(message ?? `Request failed with status ${response.status}`);
+  }
+
+  const parsed = schema.safeParse(payload);
+  if (!parsed.success) {
+    throw new Error(`Open-PR returned an invalid response for ${response.url}`);
+  }
+  return parsed.data;
 }
 
 export const api = {
   async fetchWorkspace(): Promise<Workspace> {
-    const res = await fetch('/api/workspaces/current');
-    return handleResponse<Workspace>(res);
+    return parseResponse(await fetch('/api/workspaces/current'), workspaceSchema);
   },
 
-  async refreshWorkspace(): Promise<{ message: string; jobId: string; workspace: Workspace }> {
-    const res = await fetch('/api/workspaces/refresh', { method: 'POST' });
-    return handleResponse(res);
+  async refreshWorkspace(): Promise<RefreshResult> {
+    return parseResponse(
+      await fetch('/api/workspaces/refresh', { method: 'POST' }),
+      refreshSchema,
+    );
   },
 
   async fetchActions(): Promise<ActionDefinition[]> {
-    const res = await fetch('/api/actions');
-    return handleResponse<ActionDefinition[]>(res);
+    return parseResponse(await fetch('/api/actions'), actionSchema.array());
   },
 
-  async fetchAction(id: string): Promise<ActionDefinition> {
-    const res = await fetch(`/api/actions/${id}`);
-    return handleResponse<ActionDefinition>(res);
-  },
-
-  async validateAction(id: string, options: Record<string, unknown>): Promise<{ valid: boolean; validatedInput: Record<string, unknown> }> {
-    const res = await fetch(`/api/actions/${id}/validate`, {
+  async createJob(
+    actionId: string,
+    input: Record<string, unknown> = {},
+  ): Promise<Job> {
+    const response = await fetch('/api/jobs', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(options),
+      body: JSON.stringify({ actionId, input }),
     });
-    return handleResponse(res);
+    return parseResponse(response, jobSchema);
   },
 
-  async createJob(actionId: string, input: Record<string, unknown> = {}, demo: boolean = true): Promise<Job> {
-    const res = await fetch('/api/jobs', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ actionId, input, demo }),
-    });
-    return handleResponse<Job>(res);
-  },
-
-  async fetchJobs(filters?: { status?: string; actionId?: string }): Promise<Job[]> {
-    const params = new URLSearchParams();
-    if (filters?.status) params.append('status', filters.status);
-    if (filters?.actionId) params.append('actionId', filters.actionId);
-    const res = await fetch(`/api/jobs?${params.toString()}`);
-    return handleResponse<Job[]>(res);
+  async fetchJobs(): Promise<Job[]> {
+    return parseResponse(await fetch('/api/jobs'), jobSchema.array());
   },
 
   async fetchJob(id: string): Promise<Job> {
-    const res = await fetch(`/api/jobs/${id}`);
-    return handleResponse<Job>(res);
+    return parseResponse(await fetch(`/api/jobs/${encodeURIComponent(id)}`), jobSchema);
   },
 
-  async cancelJob(id: string): Promise<{ message: string; jobId: string }> {
-    const res = await fetch(`/api/jobs/${id}/cancel`, { method: 'POST' });
-    return handleResponse(res);
+  async cancelJob(id: string): Promise<Job> {
+    return parseResponse(await fetch(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }), jobSchema);
   },
 
   async retryJob(id: string): Promise<Job> {
-    const res = await fetch(`/api/jobs/${id}/retry`, { method: 'POST' });
-    return handleResponse<Job>(res);
-  },
-
-  async fetchFindings(jobId: string): Promise<Finding[]> {
-    const res = await fetch(`/api/jobs/${jobId}/findings`);
-    return handleResponse<Finding[]>(res);
-  },
-
-  async fetchVisualizations(jobId: string): Promise<VisualizationData[]> {
-    const res = await fetch(`/api/jobs/${jobId}/visualizations`);
-    return handleResponse<VisualizationData[]>(res);
-  },
-
-  async fetchArtifacts(jobId: string): Promise<Artifact[]> {
-    const res = await fetch(`/api/jobs/${jobId}/artifacts`);
-    return handleResponse<Artifact[]>(res);
-  },
-
-  async fetchReviewSession(sessionId: string): Promise<{ session: ReviewSession; diffFiles: Array<{ path: string; status: string; additions: number; deletions: number; hunks: Array<{ oldStart: number; oldLines: number; newStart: number; newLines: number; header: string; lines: string[] }> }> }> {
-    const res = await fetch(`/api/review-sessions/${sessionId}`);
-    return handleResponse(res);
-  },
-
-  async updateReviewSession(sessionId: string, changes: { summaryDraft?: string; checklist?: Array<{ id: string; label: string; completed: boolean; required: boolean }> }): Promise<ReviewSession> {
-    const res = await fetch(`/api/review-sessions/${sessionId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(changes),
-    });
-    return handleResponse<ReviewSession>(res);
-  },
-
-  async addCommentDraft(sessionId: string, comment: { targetPath: string; line: number; side?: 'LEFT' | 'RIGHT'; body: string; sourceFindingId?: string }): Promise<CommentDraft> {
-    const res = await fetch(`/api/review-sessions/${sessionId}/comments`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(comment),
-    });
-    return handleResponse<CommentDraft>(res);
-  },
-
-  async updateCommentDraft(draftId: string, changes: { body?: string; selected?: boolean }): Promise<CommentDraft> {
-    const res = await fetch(`/api/comment-drafts/${draftId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(changes),
-    });
-    return handleResponse<CommentDraft>(res);
-  },
-
-  async deleteCommentDraft(draftId: string): Promise<{ message: string; id: string }> {
-    const res = await fetch(`/api/comment-drafts/${draftId}`, { method: 'DELETE' });
-    return handleResponse(res);
-  },
-
-  async getSubmissionPreview(sessionId: string, event: 'COMMENT' | 'REQUEST_CHANGES' | 'APPROVE'): Promise<ReviewSubmissionPreview> {
-    const res = await fetch(`/api/review-sessions/${sessionId}/submission-preview`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ event }),
-    });
-    return handleResponse<ReviewSubmissionPreview>(res);
-  },
-
-  async submitReview(sessionId: string, event: 'COMMENT' | 'REQUEST_CHANGES' | 'APPROVE'): Promise<{ status: string; message: string }> {
-    const res = await fetch(`/api/review-sessions/${sessionId}/submit`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ event }),
-    });
-    return handleResponse(res);
+    return parseResponse(await fetch(`/api/jobs/${encodeURIComponent(id)}/retry`, { method: 'POST' }), jobSchema);
   },
 
   async fetchSettings(): Promise<Settings> {
-    const res = await fetch('/api/settings');
-    return handleResponse<Settings>(res);
+    return parseResponse(await fetch('/api/settings'), settingsSchema);
   },
 
-  async updateSettings(settings: Partial<Settings>): Promise<Settings> {
-    const res = await fetch('/api/settings', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(settings),
-    });
-    return handleResponse<Settings>(res);
+  async patchSettings(input: Partial<Pick<Settings, 'concurrencyLimit' | 'defaultProviderId'>>): Promise<Settings> {
+    return parseResponse(await fetch('/api/settings', {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+    }), settingsSchema);
   },
 
-  async resetData(): Promise<{ message: string }> {
-    const res = await fetch('/api/data', { method: 'DELETE' });
-    return handleResponse(res);
+  async saveProvider(id: string, input: { kind: ProviderConfig['kind']; endpoint: string; model: string; apiKey?: string; isDefault: boolean }): Promise<ProviderConfig> {
+    return parseResponse(await fetch(`/api/providers/${encodeURIComponent(id)}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+    }), providerSchema);
   },
 
-  subscribeJobEvents(jobId: string, onEvent: (evt: JobEvent) => void): () => void {
-    const es = new EventSource(`/api/jobs/${jobId}/events`);
-    es.onmessage = (e) => {
+  async validateProvider(id: string): Promise<ProviderConfig> {
+    return parseResponse(await fetch(`/api/providers/${encodeURIComponent(id)}/validate`, { method: 'POST' }), providerSchema);
+  },
+
+  async deleteProviderCredential(id: string): Promise<void> {
+    const response = await fetch(`/api/providers/${encodeURIComponent(id)}/credential`, { method: 'DELETE' });
+    if (!response.ok) throw new Error(`Request failed with status ${response.status}`);
+  },
+
+  async fetchReview(id: string): Promise<PersistedReview> {
+    return parseResponse(await fetch(`/api/reviews/${encodeURIComponent(id)}`), reviewSessionSchema);
+  },
+
+  async updateFinding(reviewId: string, findingId: string, status: PersistedFinding['status'], reason?: string): Promise<PersistedFinding> {
+    return parseResponse(await fetch(`/api/reviews/${encodeURIComponent(reviewId)}/findings/${encodeURIComponent(findingId)}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status, reason }),
+    }), reviewFindingSchema);
+  },
+
+  async createReviewFile(reviewId: string, saveToWorkspace: boolean) {
+    return parseResponse(await fetch(`/api/reviews/${encodeURIComponent(reviewId)}/review-file`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ saveToWorkspace }),
+    }), artifactSchema);
+  },
+
+  async getSubmissionPreview(
+    _sessionId: string,
+    _event: 'COMMENT' | 'REQUEST_CHANGES' | 'APPROVE',
+  ): Promise<ReviewSubmissionPreview> {
+    throw new Error('GitHub review submission is not configured in this build.');
+  },
+
+  async submitReview(
+    _sessionId: string,
+    _event: 'COMMENT' | 'REQUEST_CHANGES' | 'APPROVE',
+  ): Promise<{ status: string; message: string }> {
+    throw new Error('GitHub review submission is not configured in this build.');
+  },
+
+  subscribeJobEvents(jobId: string, onEvent: (event: JobEvent) => void): () => void {
+    const source = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
+    source.onmessage = (message) => {
+      let decoded: unknown;
       try {
-        const data = JSON.parse(e.data);
-        if (data.type !== 'heartbeat') {
-          onEvent(data);
-        }
-      } catch (err) {
-        console.error('Failed parsing SSE data', err);
+        decoded = JSON.parse(message.data);
+      } catch {
+        source.close();
+        return;
+      }
+      const parsed = jobEventSchema.safeParse(decoded);
+      if (!parsed.success) {
+        source.close();
+        return;
+      }
+      onEvent(parsed.data);
+      if (parsed.data.progress === 100) {
+        source.close();
       }
     };
-    return () => es.close();
+    return () => source.close();
   },
 };

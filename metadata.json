@@ -1,5 +1,5 @@
 {
-  "name": "RepoDeck",
+  "name": "Open-PR",
   "description": "Local Repository Review Control Center Dashboard for code review, diff analysis, test impact, complexity, security, and release readiness.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

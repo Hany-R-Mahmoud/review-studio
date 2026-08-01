@@ -1,0 +1,228 @@
+import subprocess
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from open_pr import cli
+from open_pr.api import create_app
+from open_pr.schemas import ActionResponse, JobResponse, RefreshResponse, WorkspaceResponse
+from pydantic import TypeAdapter
+from starlette.websockets import WebSocketDisconnect
+from typer.testing import CliRunner
+
+RUNNER = CliRunner()
+
+
+def make_git_workspace(root: Path) -> None:
+    root.mkdir()
+    _ = (root / "package.json").write_text('{"name":"fixture"}', encoding="utf-8")
+    _ = subprocess.run(["git", "init", "-b", "main", str(root)], check=True, capture_output=True)
+    _ = subprocess.run(
+        ["git", "-C", str(root), "add", "package.json"], check=True, capture_output=True
+    )
+    _ = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "-c",
+            "user.name=Open-PR Test",
+            "-c",
+            "user.email=test@open-pr.local",
+            "commit",
+            "-m",
+            "fixture",
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+
+def test_health_reports_open_pr_when_api_is_running() -> None:
+    # Given: a running local control-plane application.
+    application = create_app()
+
+    # When: the health contract is requested.
+    with TestClient(application) as client:
+        response = client.get("/api/health")
+
+    # Then: the service identifies itself without exposing credentials.
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "name": "Open-PR", "version": "0.1.0"}
+
+
+def test_workspace_contract_uses_the_selected_repository(tmp_path: Path) -> None:
+    # Given: a real local Git workspace and isolated SQLite file.
+    workspace_root = tmp_path / "repo"
+    make_git_workspace(workspace_root)
+    application = create_app(
+        workspace_root=workspace_root,
+        database_path=tmp_path / "open-pr.sqlite3",
+    )
+
+    # When: the current workspace is requested.
+    with TestClient(application) as client:
+        response = client.get("/api/workspaces/current")
+
+    # Then: repository facts come from that workspace.
+    payload = WorkspaceResponse.model_validate_json(response.content)
+    assert response.status_code == 200
+    assert payload.repository_name == "repo"
+    assert payload.branch == "main"
+    assert payload.is_git is True
+    assert payload.dirty is False
+    assert payload.manifests == ["package.json"]
+
+
+def test_actions_expose_live_local_handlers_truthfully(tmp_path: Path) -> None:
+    # Given: the local control plane with no external adapters configured.
+    workspace_root = tmp_path / "repo"
+    make_git_workspace(workspace_root)
+    application = create_app(
+        workspace_root=workspace_root,
+        database_path=tmp_path / "open-pr.sqlite3",
+    )
+
+    # When: registered actions are listed.
+    with TestClient(application) as client:
+        response = client.get("/api/actions")
+
+    # Then: every local analysis action advertises a live handler.
+    action_list = TypeAdapter(list[ActionResponse]).validate_json(response.content)
+    actions = {item.id: item for item in action_list}
+    assert response.status_code == 200
+    assert len(actions) == 30
+    assert actions["workspace.inspect"].handler_status == "ready"
+    assert actions["workspace.git_status"].handler_status == "ready"
+    assert actions["pr.create_review_file"].handler_status == "ready"
+    assert actions["review.run_full"].handler_status == "ready"
+    assert actions["lint.run"].handler_status == "ready"
+    assert actions["lint.run"].prerequisites == ["A repository-owned lint script"]
+    assert actions["lint.run"].expected_outputs == [
+        "Exit code, redacted diagnostics, and output digest",
+        "A pass or failed gate bound to the current revision",
+    ]
+    assert actions["pr.export_report"].expected_outputs == [
+        "Revision-bound normalized report evidence",
+        "JSON, Markdown, and HTML downloads",
+    ]
+    assert all(action.handler_status == "ready" for action in actions.values())
+
+
+def test_refresh_persists_a_terminal_git_status_job(tmp_path: Path) -> None:
+    # Given: a clean Git workspace and isolated control-plane database.
+    workspace_root = tmp_path / "repo"
+    make_git_workspace(workspace_root)
+    database_path = tmp_path / "open-pr.sqlite3"
+    application = create_app(
+        workspace_root=workspace_root,
+        database_path=database_path,
+    )
+
+    # When: the workspace refresh action runs.
+    with TestClient(application) as client:
+        refresh = client.post("/api/workspaces/refresh")
+        refresh_payload = RefreshResponse.model_validate_json(refresh.content)
+        job_id = refresh_payload.job_id
+        job = client.get(f"/api/jobs/{job_id}")
+        events = client.get(f"/api/jobs/{job_id}/events")
+
+    # Then: the persisted job and SSE replay agree on the terminal outcome.
+    assert refresh.status_code == 200
+    job_payload = JobResponse.model_validate_json(job.content)
+    assert job_payload.status == "succeeded"
+    assert job_payload.action_id == "workspace.git_status"
+    assert job_payload.progress == 100
+    assert '"type":"status"' in events.text
+    assert '"progress":100' in events.text
+    assert '"status":"succeeded"' in events.text
+
+
+def test_queued_job_responses_omit_absent_optional_values(tmp_path: Path) -> None:
+    # Given: a registered background action.
+    workspace_root = tmp_path / "repo"
+    make_git_workspace(workspace_root)
+    application = create_app(
+        workspace_root=workspace_root,
+        database_path=tmp_path / "open-pr.sqlite3",
+    )
+
+    # When: a queued job is created.
+    with TestClient(application) as client:
+        created = client.post(
+            "/api/jobs",
+            json={"actionId": "pr.analyze_local", "input": {}},
+        )
+
+    # Then: 202 returns immediately and absent values are not serialized as nulls.
+    assert created.status_code == 202
+    assert created.json()["status"] == "queued"
+    assert "startedAt" not in created.json()
+    assert "exitCode" not in created.json()
+
+
+def test_cli_help_exposes_only_loopback_server_options() -> None:
+    # Given: the canonical Open-PR command.
+    command = cli.app
+
+    # When: its help surface is requested.
+    result = RUNNER.invoke(command, ["--help"])
+
+    # Then: the server is configurable without exposing a public host switch.
+    assert result.exit_code == 0
+    assert "--workspace" in result.output
+    assert "--port" in result.output
+    assert "--host" not in result.output
+
+
+def test_dashboard_build_is_served_from_the_control_plane(tmp_path: Path) -> None:
+    # Given: a built dashboard and an isolated repository.
+    workspace_root = tmp_path / "repo"
+    make_git_workspace(workspace_root)
+    static_directory = tmp_path / "dist"
+    static_directory.mkdir()
+    _ = (static_directory / "index.html").write_text(
+        "<!doctype html><title>Open-PR</title>",
+        encoding="utf-8",
+    )
+    application = create_app(
+        workspace_root=workspace_root,
+        database_path=tmp_path / "open-pr.sqlite3",
+        static_directory=static_directory,
+    )
+
+    # When: the loopback dashboard root and a client-side route are requested.
+    with TestClient(application) as client:
+        response = client.get("/")
+        deep_link = client.get("/jobs/job-1")
+
+    # Then: the same process serves the production UI and its history routes.
+    assert response.status_code == 200
+    assert "<title>Open-PR</title>" in response.text
+    assert deep_link.status_code == 200
+    assert "<title>Open-PR</title>" in deep_link.text
+
+
+def test_dashboard_rejects_websocket_without_crashing_static_mount(tmp_path: Path) -> None:
+    # Given: the production dashboard mounted at the HTTP catch-all route.
+    static_directory = tmp_path / "dist"
+    static_directory.mkdir()
+    _ = (static_directory / "index.html").write_text(
+        "<!doctype html><title>Open-PR</title>",
+        encoding="utf-8",
+    )
+    application = create_app(
+        database_path=tmp_path / "open-pr.sqlite3",
+        static_directory=static_directory,
+    )
+
+    # When: a browser or extension probes the dashboard with WebSocket.
+    with (
+        TestClient(application) as client,
+        pytest.raises(WebSocketDisconnect) as disconnect,
+        client.websocket_connect("/"),
+    ):
+        pass
+
+    # Then: the unsupported protocol is closed normally instead of raising HTTP 500.
+    assert disconnect.value.code == 1008

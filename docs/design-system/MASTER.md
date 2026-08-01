@@ -1,20 +1,23 @@
-# RepoDeck Design System — MASTER.md
+# Open-PR Design System
 
-## Visual Thesis & Identity
-RepoDeck Evidence Studio is an expert-grade developer control plane. It features:
-- A crisp white evidence canvas for code, diffs, and findings.
-- Near-black `#080808` typography and primary action elements.
-- Editorial five-lane orientation bands (Purple, Blue, Pink, Orange, Green).
-- Hairline structural dividers (`#d8d8d8`) and minimal card chrome.
-- Near-black inset console for live streaming output.
-- The signature Evidence Ribbon linking Source -> Observation -> Finding -> Confidence/Verification -> Decision/Draft/Artifact.
+`DESIGN.md` is the canonical design contract. This file records implementation-ready tokens for the Evidence Studio.
+
+## Visual thesis
+
+- Vercel-style operational canvas: near-white, compact, direct, and factual.
+- Near-black primary actions and hairline neutral structure.
+- Editorial five-lane orientation bands remain the signature navigation device.
+- Geist Sans for interface copy; Geist Mono only for code and repository data.
+- Evidence Ribbon: Source -> Observation -> Finding -> Confidence -> Decision or Artifact.
 
 ## Color Palette Tokens
-- **Canvas:** Light `#ffffff`, Dark `#080808` / `#121212`
-- **Ink Primary:** `#080808` (Light), `#f4f4f4` (Dark)
-- **Ink Body:** `#363636` (Light), `#d0d0d0` (Dark)
-- **Ink Muted:** `#898989`
-- **Hairline Border:** `#d8d8d8` (Light), `#2a2a2a` (Dark)
+- **Canvas:** `#fafafa`; dark `#0a0a0a`
+- **Surface:** `#ffffff`; dark `#111111`
+- **Inset:** `#f5f5f5`; dark `#1a1a1a`
+- **Ink Primary:** `#171717`; dark `#ededed`
+- **Ink Body:** `#3f3f46`; dark `#d4d4d8`
+- **Ink Muted:** `#71717a`; dark `#a1a1aa`
+- **Hairline:** `#e4e4e7`; dark `#27272a`
 
 ### Review Lane Colors
 - **Change Intelligence (PR, Complexity):** Purple `#7a3dff`
@@ -30,9 +33,16 @@ RepoDeck Evidence Studio is an expert-grade developer control plane. It features
 - **Info:** `#146ef5`
 
 ## Typography
-- Display / Headings: Inter Variable / Playfair Display accent fallback (500–600 weight)
-- Body: Inter Variable (400 weight, 16px base, 1.6 line height)
-- Monospace: Inconsolata / Fira Code (code diffs, hashes, console output)
+- Interface and headings: Geist Sans, 400–600.
+- Body: Geist Sans, 14px application base with 1.5 line height.
+- Data: Geist Mono for commands, hashes, paths, diffs, and logs only.
+
+## Components
+
+- App controls use 6px radii; content containers use at most 8px.
+- Use borders for in-flow hierarchy and shadows only for overlays.
+- Capability badges reflect backend state; blocked and unconfigured states cannot look ready.
+- Focus rings are always visible and reduced-motion preferences are honored.
 
 ## Responsive Grid & Gutters
 - Desktop (>=1440px): 32px gutters, full side rail, 3-pane PR workspace.

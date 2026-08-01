@@ -1,0 +1,522 @@
+"""Persisted bounded background job execution."""
+
+import asyncio
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal, final, override
+from uuid import uuid4
+
+from anyio.to_thread import run_sync
+
+from open_pr.database import Database
+from open_pr.handlers.context import collect_repository_evidence
+from open_pr.handlers.dispatch import execute_action
+from open_pr.handlers.models import (
+    ActionRequest,
+    HandlerBlocked,
+    HandlerFailed,
+    HandlerSucceeded,
+    ProviderRuntime,
+)
+from open_pr.providers import ProviderService, review_patch
+from open_pr.registry import ACTION_SEEDS, action_status
+from open_pr.repository import inspect_git, inspect_workspace, run_git
+from open_pr.schemas import (
+    ArtifactResponse,
+    JobEventResponse,
+    JobResponse,
+    JsonValue,
+    RepositoryState,
+    ReviewFindingResponse,
+    ReviewSessionResponse,
+)
+
+TERMINAL_STATUSES = frozenset({"succeeded", "failed", "cancelled", "blocked"})
+AI_ENRICHABLE_ACTIONS = frozenset(
+    {
+        "pr.analyze_local",
+        "pr.generate_summary",
+        "complexity.create_refactor_plan",
+        "test.generate_focused",
+        "test.diagnose_failure",
+        "security.review",
+        "security.create_remediation_plan",
+        "runtime.explain_cluster",
+        "docs.scan_missing",
+        "dependency.plan_upgrade",
+        "type.scan",
+        "review.run_full",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ActionNotFoundError(Exception):
+    """Raised when a caller supplies an unknown stable action ID."""
+
+    action_id: str
+
+    @override
+    def __str__(self) -> str:
+        return f"action {self.action_id} is not registered"
+
+
+class JobMissingError(LookupError):
+    """Raised when a waited job no longer exists."""
+
+
+@dataclass(frozen=True, slots=True)
+class Transition:
+    """One persisted job state transition."""
+
+    message: str
+    level: Literal["info", "warning", "error"] = "info"
+    event_type: Literal["progress", "warning", "finding", "artifact", "status"] = "status"
+    data: dict[str, JsonValue] | None = None
+
+
+@final
+class JobService:
+    """Schedule and execute bounded Open-PR actions."""
+
+    def __init__(
+        self,
+        database: Database,
+        workspace_root: Path,
+        artifact_root: Path,
+        providers: ProviderService,
+        *,
+        concurrency: int = 2,
+    ) -> None:
+        """Initialize one bounded local job scheduler."""
+        self._database = database
+        self._workspace_root = workspace_root
+        self._artifact_root = artifact_root
+        self._providers = providers
+        self._semaphore = asyncio.Semaphore(concurrency)
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._done: dict[str, asyncio.Event] = {}
+
+    async def initialize(self) -> None:
+        """Recover honest terminal state after an application restart."""
+        await self._database.mark_interrupted_jobs()
+
+    def set_concurrency(self, concurrency: int) -> None:
+        """Apply a bounded concurrency limit to subsequently scheduled work."""
+        self._semaphore = asyncio.Semaphore(concurrency)
+
+    async def shutdown(self) -> None:
+        """Stop accepting background work and cancel active job tasks."""
+        tasks = tuple(self._tasks.values())
+        for task in tasks:
+            _ = task.cancel()
+        if tasks:
+            _ = await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def create(
+        self,
+        action_id: str,
+        input_data: dict[str, JsonValue],
+        *,
+        predecessor_id: str | None = None,
+    ) -> JobResponse:
+        """Persist and schedule a queued job without blocking the HTTP request."""
+        if action_id not in {seed.id for seed in ACTION_SEEDS}:
+            raise ActionNotFoundError(action_id)
+        workspace = await run_sync(inspect_workspace, self._workspace_root)
+        job = JobResponse(
+            id=f"job-{uuid4().hex}",
+            workspace_id=workspace.id,
+            action_id=action_id,
+            status="queued",
+            progress=0,
+            phase="Queued",
+            input=input_data,
+            repository_state=RepositoryState(
+                branch=workspace.branch,
+                revision=workspace.revision,
+                dirty=workspace.dirty,
+                worktree_digest=workspace.worktree_digest,
+            ),
+            handler_version="0.2.0-live",
+            queued_at=datetime.now(UTC).isoformat(),
+            predecessor_id=predecessor_id,
+        )
+        await self._database.save_job(job)
+        await self._record(job, Transition("Job queued"))
+        self._done[job.id] = asyncio.Event()
+        task = asyncio.create_task(self._run(job), name=f"open-pr:{job.id}")
+        self._tasks[job.id] = task
+        task.add_done_callback(lambda _: self._tasks.pop(job.id, None))
+        return job
+
+    async def wait(self, job_id: str, max_wait_seconds: float = 60) -> JobResponse:
+        """Wait for a scheduled job when a synchronous API contract requires it."""
+        event = self._done.get(job_id)
+        if event is not None:
+            _ = await asyncio.wait_for(event.wait(), timeout=max_wait_seconds)
+        job = await self._database.get_job(job_id)
+        if job is None:
+            raise JobMissingError
+        return job
+
+    async def cancel(self, job_id: str) -> JobResponse | None:
+        """Cancel queued or running work and persist the terminal state."""
+        job = await self._database.get_job(job_id)
+        if job is None or job.status in TERMINAL_STATUSES:
+            return job
+        task = self._tasks.get(job_id)
+        if task is not None:
+            _ = task.cancel()
+        cancelled = job.model_copy(
+            update={
+                "status": "cancelled",
+                "progress": 100,
+                "phase": "Cancelled",
+                "finished_at": datetime.now(UTC).isoformat(),
+                "error_code": "CANCELLED_BY_USER",
+                "error_message": "The user cancelled this local job.",
+            }
+        )
+        await self._database.save_job(cancelled)
+        await self._record(cancelled, Transition("Job cancelled", "warning"))
+        _ = self._done.setdefault(job_id, asyncio.Event()).set()
+        return cancelled
+
+    async def retry(self, job_id: str) -> JobResponse | None:
+        """Create a new auditable job from one terminal predecessor."""
+        job = await self._database.get_job(job_id)
+        if job is None or job.status not in TERMINAL_STATUSES:
+            return None
+        return await self.create(job.action_id, job.input, predecessor_id=job.id)
+
+    async def record_completed_write(
+        self,
+        action_id: str,
+        input_data: dict[str, JsonValue],
+        summary: dict[str, JsonValue],
+    ) -> JobResponse:
+        """Persist an audited terminal job for an explicit synchronous local write."""
+        workspace = await run_sync(inspect_workspace, self._workspace_root)
+        now = datetime.now(UTC).isoformat()
+        job = JobResponse(
+            id=f"job-{uuid4().hex}",
+            workspace_id=workspace.id,
+            action_id=action_id,
+            status="succeeded",
+            progress=100,
+            phase="Completed",
+            input=input_data,
+            repository_state=RepositoryState(
+                branch=workspace.branch,
+                revision=workspace.revision,
+                dirty=workspace.dirty,
+                worktree_digest=workspace.worktree_digest,
+            ),
+            handler_version="0.2.0-live",
+            queued_at=now,
+            started_at=now,
+            finished_at=now,
+            exit_code=0,
+            summary=summary,
+        )
+        await self._database.save_job(job)
+        await self._record(job, Transition("Explicit local review-file write recorded"))
+        return job
+
+    async def _run(self, queued: JobResponse) -> None:
+        try:
+            async with self._semaphore:
+                if action_status(queued.action_id) != "ready":
+                    _ = await self._block(queued, "UNAVAILABLE", "The action is not configured.")
+                    return
+                _ = await self._execute_ready(queued)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - terminalize unexpected handler/provider failures safely.
+            _ = await self._fail_unexpected(queued)
+        finally:
+            _ = self._done.setdefault(queued.id, asyncio.Event()).set()
+
+    async def _execute_ready(self, queued: JobResponse) -> JobResponse:
+        started = queued.model_copy(
+            update={
+                "status": "running",
+                "progress": 20,
+                "phase": "Inspecting local workspace",
+                "started_at": datetime.now(UTC).isoformat(),
+            }
+        )
+        await self._database.save_job(started)
+        await self._record(started, Transition("Local handler started", event_type="progress"))
+        if queued.action_id in {"workspace.inspect", "workspace.git_status"}:
+            return await self._complete_workspace(started)
+
+        provider_id = queued.input.get("providerId")
+        model = queued.input.get("model")
+        runtime = await self._providers.runtime(
+            provider_id if isinstance(provider_id, str) else None,
+            model if isinstance(model, str) and model.strip() else None,
+        )
+        provider = (
+            runtime
+            if queued.action_id in AI_ENRICHABLE_ACTIONS and queued.input.get("aiEnabled") is True
+            else None
+        )
+        outcome = await run_sync(
+            execute_action,
+            ActionRequest(
+                action_id=queued.action_id,
+                workspace_root=self._workspace_root,
+                input_data=queued.input,
+                artifact_root=self._artifact_root,
+                provider=provider,
+                job_id=queued.id,
+            ),
+            abandon_on_cancel=True,
+        )
+        match outcome:
+            case HandlerSucceeded() as succeeded:
+                if provider is not None and queued.action_id != "review.run_full":
+                    succeeded = await run_sync(self._enrich_success, queued, succeeded, provider)
+                return await self._complete_success(started, succeeded)
+            case HandlerBlocked() as blocked:
+                return await self._block_started(started, blocked)
+            case HandlerFailed() as failed:
+                return await self._complete_failure(started, failed)
+
+    def _enrich_success(
+        self, queued: JobResponse, succeeded: HandlerSucceeded, provider: object
+    ) -> HandlerSucceeded:
+        """Add one optional structured AI pass without changing deterministic outcome."""
+        if not isinstance(provider, ProviderRuntime):
+            return succeeded
+        diff_base = "HEAD"
+        base_branch = queued.input.get("baseBranch")
+        if isinstance(base_branch, str) and base_branch.strip():
+            merge_base = run_git(
+                self._workspace_root, ["merge-base", base_branch.strip(), "HEAD"]
+            )
+            if merge_base is not None and merge_base.returncode == 0 and merge_base.stdout.strip():
+                diff_base = merge_base.stdout.strip()
+        evidence = collect_repository_evidence(self._workspace_root, diff_base=diff_base)
+        if not evidence.diff.patch:
+            return succeeded
+        try:
+            findings = review_patch(
+                provider,
+                evidence.diff.patch,
+                evidence.diff.changed_files,
+                dict(evidence.diff.changed_lines),
+                focus=queued.action_id,
+            )
+        except Exception:  # noqa: BLE001 - AI is additive and must never fail the local result.
+            summary = succeeded.summary.model_copy(
+                update={
+                    "completeness": "partial",
+                    "outputs": [
+                        *succeeded.summary.outputs,
+                        "AI enhancement unavailable; deterministic result retained.",
+                    ],
+                    "metrics": {**succeeded.summary.metrics, "aiEnhancementFailed": True},
+                }
+            )
+            return HandlerSucceeded(summary=summary, messages=succeeded.messages)
+        summary = succeeded.summary.model_copy(
+            update={
+                "findings": [*succeeded.summary.findings, *findings],
+                "outputs": [
+                    *succeeded.summary.outputs,
+                    f"AI enhancement added {len(findings)} structured findings.",
+                ],
+                "metrics": {
+                    **succeeded.summary.metrics,
+                    "aiFindings": len(findings),
+                    "aiEnhancementFailed": False,
+                },
+                "provenance": succeeded.summary.provenance.model_copy(
+                    update={"network_used": True}
+                ),
+            }
+        )
+        return HandlerSucceeded(summary=summary, messages=succeeded.messages)
+
+    async def _fail_unexpected(self, queued: JobResponse) -> JobResponse:
+        """Persist an opaque terminal failure for any unhandled job exception."""
+        failed = queued.model_copy(
+            update={
+                "status": "failed",
+                "progress": 100,
+                "phase": "Failed",
+                "finished_at": datetime.now(UTC).isoformat(),
+                "error_code": "UNEXPECTED_HANDLER_FAILURE",
+                "error_message": "The local handler failed unexpectedly; retry explicitly.",
+            }
+        )
+        await self._database.save_job(failed)
+        await self._record(failed, Transition("Unexpected local failure", "error"))
+        return failed
+
+    async def _complete_success(
+        self, started: JobResponse, succeeded: HandlerSucceeded
+    ) -> JobResponse:
+        summary = succeeded.summary
+        review_id: str | None = None
+        if started.action_id in {"pr.analyze_local", "review.run_full"}:
+            review_id = f"review-{uuid4().hex}"
+            summary = summary.model_copy(update={"review_session_id": review_id})
+            base_revision = summary.metrics.get("comparisonRevision")
+            review = ReviewSessionResponse(
+                id=review_id,
+                job_id=started.id,
+                workspace_id=started.workspace_id,
+                action_id=started.action_id,
+                base_revision=(
+                    base_revision
+                    if isinstance(base_revision, str)
+                    else started.repository_state.revision
+                ),
+                head_revision=started.repository_state.revision,
+                worktree_digest=started.repository_state.worktree_digest,
+                stale=False,
+                created_at=datetime.now(UTC).isoformat(),
+                summary=summary.model_dump(mode="json", by_alias=True),
+                findings=[
+                    ReviewFindingResponse(
+                        id=finding.id,
+                        review_id=review_id,
+                        payload=finding.model_dump(mode="json", by_alias=True),
+                        status="open",
+                    )
+                    for finding in summary.findings
+                ],
+            )
+            await self._database.save_review(review)
+
+        for artifact in summary.artifacts:
+            await self._database.save_artifact(
+                ArtifactResponse(
+                    id=artifact.id,
+                    job_id=started.id,
+                    review_id=review_id,
+                    name=artifact.name,
+                    media_type=artifact.media_type,
+                    size_bytes=artifact.size_bytes,
+                    sha256=artifact.sha256,
+                    storage_path=artifact.storage_path,
+                    created_at=datetime.now(UTC).isoformat(),
+                )
+            )
+            await self._record(
+                started,
+                Transition(
+                    f"Artifact created: {artifact.name}",
+                    event_type="artifact",
+                    data={"artifactId": artifact.id, "name": artifact.name},
+                ),
+            )
+        for finding in summary.findings:
+            await self._record(
+                started,
+                Transition(
+                    finding.title,
+                    event_type="finding",
+                    data={"findingId": finding.id, "severity": finding.severity},
+                ),
+            )
+        completed = started.model_copy(
+            update={
+                "status": "succeeded",
+                "progress": 100,
+                "phase": "Completed",
+                "finished_at": datetime.now(UTC).isoformat(),
+                "exit_code": succeeded.exit_code,
+                "summary": summary.model_dump(mode="json", by_alias=True),
+            }
+        )
+        await self._database.save_job(completed)
+        await self._record(completed, Transition(succeeded.messages[-1]))
+        return completed
+
+    async def _complete_workspace(self, started: JobResponse) -> JobResponse:
+        workspace = await run_sync(inspect_workspace, self._workspace_root)
+        snapshot = await run_sync(inspect_git, self._workspace_root)
+        summary: dict[str, JsonValue] = {
+            "repositoryName": workspace.repository_name,
+            "branch": workspace.branch,
+            "revision": workspace.revision,
+            "dirty": workspace.dirty,
+            "worktreeDigest": workspace.worktree_digest,
+            "manifests": list(workspace.manifests),
+            "changedFiles": list(snapshot.changed_files),
+        }
+        completed = started.model_copy(
+            update={
+                "status": "succeeded",
+                "progress": 100,
+                "phase": "Completed",
+                "finished_at": datetime.now(UTC).isoformat(),
+                "exit_code": 0,
+                "summary": summary,
+            }
+        )
+        await self._database.save_job(completed)
+        await self._record(completed, Transition("Workspace evidence refreshed"))
+        return completed
+
+    async def _complete_failure(self, started: JobResponse, failed: HandlerFailed) -> JobResponse:
+        result = started.model_copy(
+            update={
+                "status": "failed",
+                "progress": 100,
+                "phase": "Failed",
+                "finished_at": datetime.now(UTC).isoformat(),
+                "exit_code": failed.exit_code,
+                "error_code": failed.code,
+                "error_message": failed.message,
+                "summary": (
+                    failed.summary.model_dump(mode="json", by_alias=True)
+                    if failed.summary is not None
+                    else None
+                ),
+            }
+        )
+        await self._database.save_job(result)
+        await self._record(result, Transition(failed.messages[-1], "warning"))
+        return result
+
+    async def _block_started(self, started: JobResponse, outcome: HandlerBlocked) -> JobResponse:
+        return await self._block(started, outcome.code, outcome.message, outcome.messages[-1])
+
+    async def _block(
+        self, job: JobResponse, code: str, message: str, event_message: str | None = None
+    ) -> JobResponse:
+        blocked = job.model_copy(
+            update={
+                "status": "blocked",
+                "progress": 100,
+                "phase": "Blocked",
+                "finished_at": datetime.now(UTC).isoformat(),
+                "error_code": code,
+                "error_message": message,
+            }
+        )
+        await self._database.save_job(blocked)
+        await self._record(blocked, Transition(event_message or message, "warning"))
+        return blocked
+
+    async def _record(self, job: JobResponse, transition: Transition) -> None:
+        sequence = await self._database.next_event_sequence(job.id)
+        await self._database.add_event(
+            JobEventResponse(
+                job_id=job.id,
+                sequence=sequence,
+                timestamp=datetime.now(UTC).isoformat(),
+                type=transition.event_type,
+                level=transition.level,
+                progress=job.progress,
+                message=transition.message,
+                data=transition.data or {"status": job.status, "phase": job.phase},
+            )
+        )
