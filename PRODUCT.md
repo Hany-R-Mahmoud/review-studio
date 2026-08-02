@@ -17,6 +17,12 @@ Open one local repository, understand its current Git state, run bounded review 
 - Repository commands use argument arrays with no shell interpolation.
 - External writes require explicit configuration and confirmation; telemetry is off by default.
 
+## Distribution boundary
+
+- The published package version is sourced from `[project].version` in `pyproject.toml`; `uv.lock` must remain synchronized.
+- Merging to `main` does not publish a release. Publication is a deliberate TestPyPI-first workflow action.
+- Release tooling may update version metadata and the lockfile, but never commits, tags, pushes, publishes, or writes to GitHub automatically.
+
 ## Information model
 
 Five lanes organize nine review packs: Change Intelligence, Quality Evidence, Maintainability, Protection & Operations, and Readiness. The Evidence Ribbon connects source, observation, finding, confidence, and decision artifacts across those packs.

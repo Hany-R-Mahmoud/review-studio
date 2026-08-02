@@ -42,11 +42,13 @@ Requirements: Bun, Python 3.13 or newer, and `uv`.
 
 ```sh
 bun install --frozen-lockfile
+bun run build
+uv lock --check
 uv sync --frozen
-bun run dev
+uv run review-studio
 ```
 
-This builds the dashboard, starts the loopback-only backend, and opens the local interface. For a different port or no browser window, pass the CLI options through the backend command:
+This builds the dashboard, installs the locked Python environment, starts the loopback-only backend, and opens the local interface. For a different port or no browser window, pass the CLI options through the backend command:
 
 ```sh
 uv run review-studio --no-open --port 3012
@@ -67,11 +69,26 @@ Review Studio stores its local application database under the platform user-data
 ## Verify changes
 
 ```sh
-bun run check
 bun run build
+uv lock --check
+uv sync --frozen
+bun run check
 ```
 
 The test suite covers the API, action contracts, built dashboard, persisted job and review state, provider-secret isolation, staleness, artifact containment, remote-context preview invalidation, provider fallback, budgets, AI-output validation, AST analysis, redaction, and optional-input paths.
+
+## Release a new version
+
+Merges to `main` do not publish a package. Releases are intentional: use the version helper, review the diff, commit it, and run the manual GitHub Actions workflow. The complete TestPyPI-first procedure is in [`docs/releasing.md`](docs/releasing.md).
+
+```sh
+uv run scripts/release_version.py patch --dry-run
+uv run scripts/release_version.py patch
+```
+
+The helper updates `pyproject.toml` and regenerates `uv.lock`. It accepts `patch`, `minor`, `major`, or an explicit `MAJOR.MINOR.PATCH` version. It never commits, tags, pushes, or publishes.
+
+Release notes live in [`CHANGELOG.md`](CHANGELOG.md). Security reports should follow [`SECURITY.md`](SECURITY.md).
 
 ## License
 

@@ -2,7 +2,7 @@
 
 ## Scope
 
-This audit covered the loopback dashboard and API, the 30-action registry, frontend/backend contracts, private-dashboard search posture, automated verification, and contributor-facing documentation. It also reviewed the pending BaseDash light/dark theme implementation.
+This audit covered the loopback dashboard and API, the 30-action registry, frontend/backend contracts, private-dashboard search posture, automated verification, contributor-facing documentation, and the first PyPI/TestPyPI publication. It also reviewed the pending BaseDash light/dark theme implementation.
 
 ## Resolved findings
 
@@ -14,6 +14,8 @@ This audit covered the loopback dashboard and API, the 30-action registry, front
 | Medium | The integration handoff and frontend client retained a dead GitHub-review submission surface after the product moved to local review files. | Removed the throwing client methods and legacy submission types; documented `pr.create_review_file` as the supported path. | TypeScript compilation and action-contract tests pass. |
 | Low | Design-system notes still described Geist Sans after the approved BaseDash implementation switched interface typography to Inter. | Updated the active and historical design notes and removed the unused Geist Sans package. | Frozen lockfile installation and production build pass. |
 | Low | Vite configuration contained an obsolete AI Studio comment and malformed punctuation. | Replaced it with a factual local automation comment. | TypeScript compilation and production build pass. |
+| Medium | The release process had no version-bump helper, lockfile guard, or TestPyPI-first reference procedure. | Added `scripts/release_version.py`, a manual CI check, `docs/releasing.md`, a changelog, and a security-reporting path. | Release-helper tests pass; the publication workflow checks `uv.lock`; the release procedure documents the exact manual gates. |
+| Medium | A clean source checkout could run `uv sync` before the embedded dashboard existed, and the API health response hard-coded the first package version. | Documented and automated dashboard build-before-sync ordering; runtime health now reads installed package metadata. | Targeted API and release-helper tests pass. |
 
 ## Search and privacy decision
 
@@ -33,10 +35,13 @@ The final gate uses the committed lockfiles and runs:
 
 ```sh
 bun install --frozen-lockfile
+bun run build
+uv lock --check
 uv sync --frozen
 bun run check
-bun run build
 ```
+
+The package release workflow repeats the lockfile check and builds the distribution after verification. Version `0.1.0` was published successfully to both TestPyPI and PyPI through Trusted Publisher OIDC.
 
 Browser verification covers the Overview, PR Review, job history, Settings, and unknown-route states; both light and dark themes; desktop and mobile layouts; console errors; and horizontal overflow. API end-to-end verification covers workspace refresh, Git-status job creation, persisted terminal state, and SSE evidence replay.
 
@@ -45,3 +50,4 @@ Browser verification covers the Overview, PR Review, job history, Settings, and 
 - Provider availability cannot be guaranteed after a successful connection test; keys, quotas, endpoints, and models may change externally.
 - GitHub PR import remains deliberately network-gated and depends on authenticated `gh`.
 - Public search performance was not measured because the application is intentionally non-indexable and loopback-only.
+- GitHub environment approval rules and branch-protection settings remain repository-owner decisions outside the committed workflow files.

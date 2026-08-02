@@ -44,6 +44,9 @@ jobs:
       - name: Build dashboard
         run: bun run build
 
+      - name: Check lockfile
+        run: uv lock --check
+
       - name: Install Python dependencies
         run: uv sync --frozen
 

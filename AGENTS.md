@@ -21,9 +21,10 @@ Install from the committed lockfiles, then run:
 
 ```sh
 bun install --frozen-lockfile
+bun run build
+uv lock --check
 uv sync --frozen
 bun run check
-bun run build
 ```
 
 For UI changes, also verify the affected routes in both themes and at desktop and mobile widths.

@@ -19,6 +19,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.status import HTTP_404_NOT_FOUND
 from starlette.types import Receive, Scope, Send
 
+from review_studio import __version__
 from review_studio.ai_context import build_ai_context, collect_action_evidence
 from review_studio.artifacts import render_review_markdown, save_workspace_copy, write_artifact
 from review_studio.database import Database
@@ -85,7 +86,7 @@ def register_workspace_routes(application: FastAPI, root: Path, jobs: JobService
     """Register health, workspace, action, and refresh contracts."""
 
     async def _health() -> HealthResponse:
-        return HealthResponse(status="ok", name="Review Studio", version="0.1.0")
+        return HealthResponse(status="ok", name="Review Studio", version=__version__)
 
     async def _current_workspace() -> WorkspaceResponse:
         return await run_sync(inspect_workspace, root)

@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import TypeAdapter
-from review_studio import cli
+from review_studio import __version__, cli
 from review_studio.api import create_app
 from review_studio.schemas import ActionResponse, JobResponse, RefreshResponse, WorkspaceResponse
 from starlette.websockets import WebSocketDisconnect
@@ -50,7 +50,7 @@ def test_health_reports_review_studio_when_api_is_running() -> None:
 
     # Then: the service identifies itself without exposing credentials.
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "name": "Review Studio", "version": "0.1.0"}
+    assert response.json() == {"status": "ok", "name": "Review Studio", "version": __version__}
 
 
 def test_workspace_contract_uses_the_selected_repository(tmp_path: Path) -> None:
