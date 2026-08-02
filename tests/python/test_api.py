@@ -1,3 +1,4 @@
+import re
 import subprocess
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from starlette.websockets import WebSocketDisconnect
 from typer.testing import CliRunner
 
 RUNNER = CliRunner()
+ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def make_git_workspace(root: Path) -> None:
@@ -170,9 +172,10 @@ def test_cli_help_exposes_only_loopback_server_options() -> None:
 
     # Then: the server is configurable without exposing a public host switch.
     assert result.exit_code == 0
-    assert "--workspace" in result.output
-    assert "--port" in result.output
-    assert "--host" not in result.output
+    visible_output = ANSI_ESCAPE.sub("", result.output)
+    assert "--workspace" in visible_output
+    assert "--port" in visible_output
+    assert "--host" not in visible_output
 
 
 def test_dashboard_build_is_served_from_the_control_plane(tmp_path: Path) -> None:
