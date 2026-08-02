@@ -40,13 +40,15 @@ jobs:
       - name: Install dependencies
         run: |
           bun install --frozen-lockfile
-          uv sync --frozen
-
-      - name: Verify project
-        run: bun run check
 
       - name: Build dashboard
         run: bun run build
+
+      - name: Install Python dependencies
+        run: uv sync --frozen
+
+      - name: Verify project
+        run: bun run check
 
       - name: Build distributions
         run: uv build --no-sources
