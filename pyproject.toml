@@ -29,9 +29,9 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Hany-R-Mahmoud/open-pr"
-Repository = "https://github.com/Hany-R-Mahmoud/open-pr"
-Issues = "https://github.com/Hany-R-Mahmoud/open-pr/issues"
+Homepage = "https://github.com/Hany-R-Mahmoud/review-studio"
+Repository = "https://github.com/Hany-R-Mahmoud/review-studio"
+Issues = "https://github.com/Hany-R-Mahmoud/review-studio/issues"
 
 [project.scripts]
 review-studio = "review_studio.cli:app"
