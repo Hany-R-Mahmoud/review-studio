@@ -3,7 +3,6 @@ import type {
   ActionDefinition,
   Job,
   JobEvent,
-  ReviewSubmissionPreview,
   PersistedFinding,
   PersistedReview,
   ProviderConfig,
@@ -148,20 +147,6 @@ export const api = {
     return parseResponse(await fetch(`/api/reviews/${encodeURIComponent(reviewId)}/review-file`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ saveToWorkspace }),
     }), artifactSchema);
-  },
-
-  async getSubmissionPreview(
-    _sessionId: string,
-    _event: 'COMMENT' | 'REQUEST_CHANGES' | 'APPROVE',
-  ): Promise<ReviewSubmissionPreview> {
-    throw new Error('GitHub review submission is not configured in this build.');
-  },
-
-  async submitReview(
-    _sessionId: string,
-    _event: 'COMMENT' | 'REQUEST_CHANGES' | 'APPROVE',
-  ): Promise<{ status: string; message: string }> {
-    throw new Error('GitHub review submission is not configured in this build.');
   },
 
   subscribeJobEvents(jobId: string, onEvent: (event: JobEvent) => void): () => void {

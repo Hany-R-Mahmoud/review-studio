@@ -11,7 +11,7 @@ Open-PR is one loopback-only FastAPI process. It serves the built React dashboar
 - Job execution and persisted events: `open_pr/jobs.py` and `open_pr/database.py`
 - Frontend boundary validation: `src/api/schemas.ts`
 
-All local read and analysis actions have live handlers. `pr.submit_github_review` remains `unconfigured_live` because it is an external write requiring credentials, immutable PR targeting, preview, and explicit confirmation. The dashboard derives capability states from the backend response.
+All 30 registered local actions have live handlers. GitHub review submission is intentionally absent; `pr.create_review_file` creates an audited local Markdown artifact and can save an explicitly requested workspace copy. The dashboard derives capability states from the backend response.
 
 ## Adding a real helper
 
@@ -21,4 +21,4 @@ All local read and analysis actions have live handlers. `pr.submit_github_review
 4. Return typed Pydantic contracts and add the corresponding Zod boundary schema before rendering new fields.
 5. Add a failing API test first, then verify both the job record and its SSE replay.
 
-Mutating Git operations and external review submission remain out of scope until the UI can request explicit confirmation and the required provider credentials are configured.
+Mutating Git operations and external review submission remain out of scope. The only repository write is an explicitly confirmed review-file copy under `.open-pr/reviews/`.

@@ -199,8 +199,24 @@ def test_dashboard_build_is_served_from_the_control_plane(tmp_path: Path) -> Non
     # Then: the same process serves the production UI and its history routes.
     assert response.status_code == 200
     assert "<title>Open-PR</title>" in response.text
+    assert response.headers["x-robots-tag"] == "noindex, nofollow, noarchive, nosnippet"
     assert deep_link.status_code == 200
     assert "<title>Open-PR</title>" in deep_link.text
+
+
+def test_dashboard_publishes_private_crawler_policy(tmp_path: Path) -> None:
+    # Given: Open-PR's loopback control plane.
+    application = create_app(database_path=tmp_path / "open-pr.sqlite3")
+
+    # When: a crawler requests the conventional policy endpoint.
+    with TestClient(application) as client:
+        response = client.get("/robots.txt")
+
+    # Then: the endpoint is plain text and disallows every dashboard route.
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/plain")
+    assert response.headers["x-robots-tag"] == "noindex, nofollow, noarchive, nosnippet"
+    assert response.text == "User-agent: *\nDisallow: /\n"
 
 
 def test_dashboard_rejects_websocket_without_crashing_static_mount(tmp_path: Path) -> None:

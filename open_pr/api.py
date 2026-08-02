@@ -101,6 +101,14 @@ def register_workspace_routes(application: FastAPI, root: Path, jobs: JobService
             message="Workspace refresh completed", job_id=job.id, workspace=workspace
         )
 
+    async def _robots() -> Response:
+        return Response(
+            "User-agent: *\nDisallow: /\n",
+            media_type="text/plain",
+            headers={"X-Robots-Tag": "noindex, nofollow, noarchive, nosnippet"},
+        )
+
+    application.add_api_route("/robots.txt", _robots, methods=["GET"], include_in_schema=False)
     application.add_api_route("/api/health", _health, methods=["GET"])
     application.add_api_route("/api/workspaces/current", _current_workspace, methods=["GET"])
     application.add_api_route("/api/actions", _actions, methods=["GET"])
@@ -466,7 +474,10 @@ def create_app(
                 parsed = origin.removeprefix("http://").removeprefix("https://")
                 if parsed.split(":", maxsplit=1)[0] not in {"127.0.0.1", "localhost", "testserver"}:
                     return Response("Untrusted mutation origin", status_code=403)
-        return await call_next(request)
+        response = await call_next(request)
+        if not request.url.path.startswith("/api/"):
+            response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive, nosnippet"
+        return response
 
     _ = application.middleware("http")(protect_mutations)
 

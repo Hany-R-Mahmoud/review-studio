@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { PACKS, actionsForPack } from './app/packCatalog';
+import { normalizeRoute, routeMetadata } from './app/routeMetadata';
 import { useDashboardData } from './app/useDashboardData';
 import { HelpView } from './features/HelpView';
 import { HistoryView } from './features/HistoryView';
@@ -10,7 +11,7 @@ import { SettingsView } from './features/SettingsView';
 import { AppShell } from './shell/AppShell';
 
 function currentRoute(): string {
-  return window.location.pathname === '/' ? '/overview' : window.location.pathname;
+  return normalizeRoute(window.location.pathname);
 }
 
 export default function App() {
@@ -23,6 +24,15 @@ export default function App() {
     window.addEventListener('popstate', updateRoute);
     return () => window.removeEventListener('popstate', updateRoute);
   }, []);
+
+  useEffect(() => {
+    const metadata = routeMetadata(activeRoute);
+    document.title = `${metadata.title} — Open-PR`;
+    document.querySelector<HTMLMetaElement>('meta[name="description"]')?.setAttribute(
+      'content',
+      metadata.description,
+    );
+  }, [activeRoute]);
 
   const navigate = (route: string) => {
     window.history.pushState({}, '', route);
@@ -80,15 +90,27 @@ export default function App() {
 
     if (activeRoute === '/settings') return <SettingsView />;
 
+    if (activeRoute === '/overview') {
+      return (
+        <Overview
+          workspace={workspace}
+          actions={actions}
+          jobs={jobs}
+          onNavigate={navigate}
+          onRunAction={runAndOpen}
+          onSelectJob={selectJob}
+        />
+      );
+    }
+
     return (
-      <Overview
-        workspace={workspace}
-        actions={actions}
-        jobs={jobs}
-        onNavigate={navigate}
-        onRunAction={runAndOpen}
-        onSelectJob={selectJob}
-      />
+      <section className="empty-state empty-state--panel">
+        <h1>Page not found</h1>
+        <p>The requested dashboard route does not exist.</p>
+        <button className="button button--primary" onClick={() => navigate('/overview')}>
+          Back to overview
+        </button>
+      </section>
     );
   };
 

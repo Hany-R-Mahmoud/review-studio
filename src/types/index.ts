@@ -149,55 +149,6 @@ export interface Artifact {
   createdAt: string;
 }
 
-export interface CommentDraft {
-  id: string;
-  sessionRef: string;
-  targetPath: string;
-  side: 'LEFT' | 'RIGHT';
-  line: number;
-  endLine?: number;
-  body: string;
-  sourceFindingId?: string;
-  verificationState: 'verified' | 'unverified';
-  selected: boolean;
-  status: 'draft' | 'submitted' | 'outdated';
-  remoteId?: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface ReviewSession {
-  id: string;
-  workspaceId: string;
-  sourceKind: 'local_git' | 'github_pr';
-  sourceReference: string;
-  baseBranch: string;
-  headBranch: string;
-  baseRevision: string;
-  headRevision: string;
-  riskFactors: Array<{ name: string; level: 'low' | 'medium' | 'high'; description: string }>;
-  summaryDraft: string;
-  checklist: Array<{ id: string; label: string; completed: boolean; required: boolean }>;
-  comments: CommentDraft[];
-  status: 'active' | 'submitted' | 'archived';
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface ReviewSubmissionPreview {
-  repositoryOwner: string;
-  repositoryName: string;
-  prNumber: number;
-  baseRevision: string;
-  headRevision: string;
-  event: 'COMMENT' | 'REQUEST_CHANGES' | 'APPROVE';
-  selectedCommentsCount: number;
-  comments: CommentDraft[];
-  summary: string;
-  credentialSource: string;
-  adapterConfigured: boolean;
-}
-
 export interface VerificationReceipt {
   id: string;
   workspaceId: string;

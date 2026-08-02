@@ -2,6 +2,8 @@
 
 Open-PR is a local repository evidence dashboard backed by a loopback-only Python control plane. Its workspace controls and 30 actions run through bounded local handlers and persist revision-bound evidence in SQLite. GitHub review submission is intentionally replaced by audited local Markdown review files.
 
+Open-PR is not a public website. The dashboard publishes `noindex` metadata, an `X-Robots-Tag`, and a deny-all `robots.txt`; no canonical URL, sitemap, social preview, or analytics identity is emitted for the loopback-only interface.
+
 ## Run locally
 
 Requirements: Bun, Python 3.13+, and `uv`.
