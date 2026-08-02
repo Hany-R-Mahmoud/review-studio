@@ -1,13 +1,13 @@
 # Open-PR Design System
 
-`DESIGN.md` is the canonical design contract. This file records implementation-ready tokens for the Evidence Studio.
+`DESIGN.md` is the canonical design contract. This file records the earlier Vercel/Geist implementation baseline for historical comparison; the BaseDash contract now controls active styling.
 
 ## Visual thesis
 
 - Vercel-style operational canvas: near-white, compact, direct, and factual.
 - Near-black primary actions and hairline neutral structure.
 - Editorial five-lane orientation bands remain the signature navigation device.
-- Geist Sans for interface copy; Geist Mono only for code and repository data.
+- Inter for interface copy; Geist Mono only for code and repository data.
 - Evidence Ribbon: Source -> Observation -> Finding -> Confidence -> Decision or Artifact.
 
 ## Color Palette Tokens
@@ -33,8 +33,8 @@
 - **Info:** `#146ef5`
 
 ## Typography
-- Interface and headings: Geist Sans, 400–600.
-- Body: Geist Sans, 14px application base with 1.5 line height.
+- Interface and headings: Inter Variable, 400–700.
+- Body: Inter Variable, 16px application base with 1.5 line height.
 - Data: Geist Mono for commands, hashes, paths, diffs, and logs only.
 
 ## Components

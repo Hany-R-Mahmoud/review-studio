@@ -1,46 +1,91 @@
+---
+name: Open-PR BaseDash
+north_star: The Bounded Evidence Surface
+colors:
+  light:
+    canvas: "#f5f6fa"
+    surface: "#ffffff"
+    inset: "#eef0f5"
+    ink: "#111218"
+    body: "#3e4250"
+    muted: "#697085"
+    border: "#dde0e8"
+    accent: "#5361d8"
+  dark:
+    canvas: "#000000"
+    surface: "#050607"
+    inset: "#0c0e11"
+    ink: "#f7f7fa"
+    body: "#d3d6df"
+    muted: "#969cad"
+    border: "rgba(255,255,255,0.12)"
+    accent: "#6373ff"
+typography:
+  interface: Inter Variable
+  evidence: Geist Mono Variable
+rounded:
+  control: 11.25px
+  panel: 15px
+  overlay: 22.5px
+  pill: 9999px
+spacing: [2px, 4px, 6px, 8px, 12px, 14px, 16px, 20px]
+components:
+  - NavigationRail
+  - WorkspaceBar
+  - EvidencePanel
+  - ActionRow
+  - StatusBadge
+  - QuickActionDialog
+  - JobDrawer
+---
+
 # Open-PR Design Contract
 
-## Direction
+## Overview
 
-Open-PR uses a Vercel-style operational interface: near-white working canvas, near-black ink, Geist typography, fine neutral dividers, compact six-pixel controls, and deliberate density. It is an evidence instrument, not a marketing page or a simulated terminal.
+Open-PR is a dense local review workspace: calm enough for long sessions, exact enough to trust. Its visual north star is a bounded evidence surface—repository state, actions, findings, and provenance are visibly separated without turning the dashboard into a collection of floating cards.
 
-## Operating scene
+The attached BaseDash system is the visual authority. Open-PR adapts it into two equivalent operating environments: an obsidian-first dark mode and a cool-paper light mode. The modes change contrast, not hierarchy or capability.
 
-A developer uses the dashboard for long review sessions on a daylight desktop or laptop. Light mode is the default; dark mode is an explicit preference with equivalent contrast.
+## Colors
 
-## Durable system
+Dark mode uses true black for the canvas, `#050607` for working surfaces, and `#0c0e11` for inset evidence. Light mode uses `#f5f6fa`, white surfaces, and `#eef0f5` insets. Borders remain visible but quiet: neutral gray in light mode and translucent white in dark mode.
 
-- Canvas `#fafafa`, surfaces `#ffffff`, inset surface `#f5f5f5`.
-- Primary ink `#171717`, body ink `#3f3f46`, muted ink `#71717a`, hairline `#e4e4e7`.
-- Primary controls use near-black fill and white text; focus uses a visible blue ring.
-- Lane identity remains purple, blue, pink, orange, and green, used for orientation rather than decoration.
-- Geist Sans is the UI face. Geist Mono is reserved for commands, hashes, paths, diffs, and logs.
-- App controls use 6px radii. Content cards may use 8px. Pills are limited to compact statuses.
-- Borders establish hierarchy. Floating overlays use a hard neutral ring and restrained shadow-as-border depth.
-- Navigation, actions, jobs, and evidence remain recognizable platform affordances.
+Violet-blue is the only interaction accent. Light uses `#5361d8`; dark uses the brighter `#6373ff`. Review-lane colors identify domains, while success, warning, and danger colors communicate state. No status may depend on color alone.
 
-## Composition
+## Typography
 
-The desktop shell uses a restrained left rail, a factual workspace bar, and a full-width evidence canvas. The overview begins with the repository state and available actions, followed by the five-lane runway and recent jobs. Small screens receive an accessible navigation control rather than losing the rail without replacement.
+Inter Variable is the interface face. The base is 16px/24px, with a compact scale of 11, 12, 14, 15, 16, 18, 24, and 30px. Headings are semibold with restrained negative tracking.
 
-## States and motion
+Geist Mono is reserved for hashes, branches, paths, commands, diffs, logs, timestamps, and other evidence. It is never used as decorative terminal styling.
 
-Every action exposes ready, prerequisite-blocked, running, terminal, empty, and error states. One restrained motion language communicates state transitions; reduced-motion preferences disable nonessential animation.
+## Layout
 
-## Reusable primitives
+The desktop shell has a 232px navigation rail, a 64px workspace bar, and a centered evidence canvas capped at 1240px. The first viewport should establish repository identity, branch state, primary actions, and the available review lanes.
 
-- **Navigation rail:** desktop active, hover, and focus states; replaced by a complete mobile navigation row below 960px.
-- **Workspace bar:** loading, clean, dirty, refreshing, and error states; branch and revision use Geist Mono.
-- **Controls:** primary, secondary, and icon buttons share 6px geometry with visible focus, disabled, and busy behavior.
-- **Capability and status labels:** ready, missing-prerequisite, unconfigured, queued, running, succeeded, blocked, and failed are text-plus-color states.
-- **Evidence panels:** repository facts, pack cards, action rows, job rows, empty states, and errors use the same surface, divider, and spacing rules.
-- **Overlays:** the quick-action dialog and jobs drawer retain clear headings, close controls, and bounded internal scroll regions.
-- **Scroll ownership:** the evidence canvas owns page scrolling; the navigation rail and long overlay lists scroll only within their explicit regions.
+Spacing follows the BaseDash scale: 2, 4, 6, 8, 12, 14, 16, and 20px. Larger separations are composed from these tokens. At 960px the navigation becomes a complete drawer; at 720px and 420px the evidence grid progressively collapses without hiding functionality.
 
-## Responsive and accessible behavior
+## Elevation & Depth
 
-The shell reflows at 960px and compacts again at 720px and 420px. Keyboard focus is never removed, icon-only controls have accessible names, status is not conveyed by color alone, and reduced-motion preferences suppress nonessential transitions.
+Borders establish most hierarchy. Resting panels do not float. Small shadows support controls, while raised shadows are limited to dialogs, drawers, and hover feedback. There are no decorative glows, gradients, glass effects, or arbitrary blur layers.
 
-## Refusals
+## Shapes
 
-No fabricated CPU, memory, latency, session, SSH, or repository data. No gradient text, decorative glow, glass chrome, faux terminal language, or monospace-as-costume. Capability labels must be derived from backend truth.
+Controls use 11.25px corners, panels use 15px, and overlays use 22.5px. Fully rounded pills are limited to compact status and capability badges. These three radii form the complete geometry vocabulary.
+
+## Components
+
+- **Navigation rail:** fixed desktop orientation with explicit active, hover, focus, and mobile-open states.
+- **Workspace bar:** persistent repository identity, branch, revision, refresh, search, jobs, and theme control.
+- **Evidence panels:** shared surface, border, spacing, and heading rules for repository facts, findings, action details, transcripts, and settings.
+- **Action and job rows:** compact, selectable operational records with visible state and no fabricated metadata.
+- **Status badges:** text-plus-color representations of queued, running, succeeded, blocked, failed, unknown, and unavailable states.
+- **Overlays:** bounded quick-action and jobs surfaces with a clear title, close action, keyboard focus, and internal scroll ownership.
+
+Motion uses 150ms for immediate control feedback and 200ms for surface state changes. A single 240ms enter transition may orient route changes. Reduced-motion preferences suppress all nonessential animation.
+
+## Do’s and Don’ts
+
+Do keep the dashboard factual, compact, keyboard-accessible, and readable for long review sessions. Do expose loading, empty, blocked, unknown, error, and terminal states. Do preserve clear focus rings and AA text contrast in both modes.
+
+Do not invent repository, job, provider, or verification evidence. Do not use demo-only capability labels, faux terminal language, gradient text, decorative chrome, or monospace as costume. Do not make dark and light modes structurally different. Backend truth remains the source of capability and status labels.
