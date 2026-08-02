@@ -1,5 +1,5 @@
 ---
-name: Open-PR BaseDash
+name: Review Studio BaseDash
 north_star: The Bounded Evidence Surface
 colors:
   light:
@@ -39,13 +39,13 @@ components:
   - JobDrawer
 ---
 
-# Open-PR Design Contract
+# Review Studio Design Contract
 
 ## Overview
 
-Open-PR is a dense local review workspace: calm enough for long sessions, exact enough to trust. Its visual north star is a bounded evidence surface—repository state, actions, findings, and provenance are visibly separated without turning the dashboard into a collection of floating cards.
+Review Studio is a dense local review workspace: calm enough for long sessions, exact enough to trust. Its visual north star is a bounded evidence surface—repository state, actions, findings, and provenance are visibly separated without turning the dashboard into a collection of floating cards.
 
-The attached BaseDash system is the visual authority. Open-PR adapts it into two equivalent operating environments: an obsidian-first dark mode and a cool-paper light mode. The modes change contrast, not hierarchy or capability.
+The attached BaseDash system is the visual authority. Review Studio adapts it into two equivalent operating environments: an obsidian-first dark mode and a cool-paper light mode. The modes change contrast, not hierarchy or capability.
 
 ## Colors
 

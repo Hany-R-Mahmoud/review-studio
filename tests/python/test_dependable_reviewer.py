@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from open_pr import providers
-from open_pr.api import create_app
-from open_pr.handlers.models import AnalysisSummary, ProviderRuntime
-from open_pr.schemas import AIContextPreviewResponse, ArtifactResponse, JobResponse
 from pydantic import TypeAdapter
+from review_studio import providers
+from review_studio.api import create_app
+from review_studio.handlers.models import AnalysisSummary, ProviderRuntime
+from review_studio.schemas import AIContextPreviewResponse, ArtifactResponse, JobResponse
 
 
 class MemoryCredentials:
@@ -71,9 +71,9 @@ def make_workspace(root: Path) -> None:
             "-C",
             str(root),
             "-c",
-            "user.name=Open-PR Test",
+            "user.name=Review Studio Test",
             "-c",
-            "user.email=test@open-pr.local",
+            "user.email=test@review-studio.local",
             "commit",
             "-m",
             "fixture",
@@ -98,7 +98,7 @@ def test_provider_credentials_never_enter_safe_read_contract_or_sqlite(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     workspace = tmp_path / "repo"
-    database = tmp_path / "open-pr.sqlite3"
+    database = tmp_path / "review-studio.sqlite3"
     make_workspace(workspace)
     credential = "test-provider-secret-value"
     store = MemoryCredentials()
@@ -174,7 +174,7 @@ def test_provider_validation_normalizes_failure_states(
     monkeypatch.setattr(providers, "call_provider", fail)
     application = create_app(
         workspace_root=workspace,
-        database_path=tmp_path / "open-pr.sqlite3",
+        database_path=tmp_path / "review-studio.sqlite3",
         artifact_directory=tmp_path / "artifacts",
         credential_store=store,
     )
@@ -274,7 +274,7 @@ def test_dashboard_action_can_add_optional_ai_findings_to_local_review(
     monkeypatch.setattr(providers, "call_provider", respond)
     application = create_app(
         workspace_root=workspace,
-        database_path=tmp_path / "open-pr.sqlite3",
+        database_path=tmp_path / "review-studio.sqlite3",
         artifact_directory=tmp_path / "artifacts",
         credential_store=store,
     )
@@ -318,7 +318,7 @@ def test_dashboard_action_can_add_optional_ai_findings_to_local_review(
 
 def test_review_persists_reloads_becomes_stale_and_creates_audited_files(tmp_path: Path) -> None:
     workspace = tmp_path / "repo"
-    database = tmp_path / "open-pr.sqlite3"
+    database = tmp_path / "review-studio.sqlite3"
     artifacts = tmp_path / "artifacts"
     make_workspace(workspace)
     application = create_app(
@@ -348,14 +348,14 @@ def test_review_persists_reloads_becomes_stale_and_creates_audited_files(tmp_pat
     assert initial.json()["stale"] is False
     assert artifact_response.status_code == 200
     assert download.status_code == 200
-    assert download.text.startswith("# Open-PR code review")
+    assert download.text.startswith("# Review Studio code review")
     assert any(
         item.action_id == "pr.create_review_file"
         and item.summary is not None
         and item.summary["artifactId"] == artifact.id
         for item in jobs
     )
-    assert list((workspace / ".open-pr" / "reviews").glob("open-pr-review-*.md"))
+    assert list((workspace / ".review-studio" / "reviews").glob("review-studio-review-*.md"))
 
     _ = (workspace / "new-untracked.py").write_text("print('changed')\n", encoding="utf-8")
     restarted = create_app(

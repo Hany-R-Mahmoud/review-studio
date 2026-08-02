@@ -1,4 +1,4 @@
-# Open-PR Design System
+# Review Studio Design System
 
 `DESIGN.md` is the canonical design contract. This file records the earlier Vercel/Geist implementation baseline for historical comparison; the BaseDash contract now controls active styling.
 

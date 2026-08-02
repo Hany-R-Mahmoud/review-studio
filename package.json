@@ -1,18 +1,17 @@
 {
-  "name": "open-pr",
+  "name": "review-studio",
   "private": true,
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "bun run build && uv run open-pr",
-    "run-open-pr": "bun run build && uv run run-open-pr",
+    "dev": "bun run build && uv run review-studio",
     "build": "vite build",
-    "start": "uv run open-pr",
+    "start": "uv run review-studio",
     "preview": "vite preview",
     "clean": "rm -rf build/dashboard",
     "lint": "tsc --noEmit",
     "test": "node --import tsx --test",
-    "check": "bun run lint && bun run test && uv run ruff check open_pr tests/python && uv run basedpyright && uv run pytest -q"
+    "check": "bun run lint && bun run test && uv run ruff check review_studio tests/python && uv run basedpyright && uv run pytest -q"
   },
   "dependencies": {
     "@fontsource-variable/geist-mono": "^5.3.0",

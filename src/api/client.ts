@@ -49,7 +49,7 @@ async function parseResponse<T>(response: Response, schema: z.ZodType<T>): Promi
 
   const parsed = schema.safeParse(payload);
   if (!parsed.success) {
-    throw new Error(`Open-PR returned an invalid response for ${response.url}`);
+    throw new Error(`Review Studio returned an invalid response for ${response.url}`);
   }
   return parsed.data;
 }

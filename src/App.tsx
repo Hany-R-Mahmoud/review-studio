@@ -27,7 +27,7 @@ export default function App() {
 
   useEffect(() => {
     const metadata = routeMetadata(activeRoute);
-    document.title = `${metadata.title} — Open-PR`;
+    document.title = `${metadata.title} — Review Studio`;
     document.querySelector<HTMLMetaElement>('meta[name="description"]')?.setAttribute(
       'content',
       metadata.description,

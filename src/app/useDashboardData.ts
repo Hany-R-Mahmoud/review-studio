@@ -16,7 +16,7 @@ interface DashboardData {
 }
 
 function messageFrom(error: unknown): string {
-  return error instanceof Error ? error.message : 'Open-PR could not complete the request.';
+  return error instanceof Error ? error.message : 'Review Studio could not complete the request.';
 }
 
 export function useDashboardData(): DashboardData {

@@ -80,7 +80,7 @@ export function Overview({
       <section className="repo-hero" aria-labelledby="repo-title">
         <div className="repo-hero__copy">
           <span className="eyebrow">Local evidence workspace</span>
-          <h1 id="repo-title">{workspace?.repositoryName ?? 'Open-PR'}</h1>
+          <h1 id="repo-title">{workspace?.repositoryName ?? 'Review Studio'}</h1>
           <p>
             Inspect the selected repository, run available local handlers, and keep every gated
             capability visible without presenting it as live.

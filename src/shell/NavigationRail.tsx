@@ -32,7 +32,7 @@ export function NavigationRail({
       <div className="brand-row">
         <button className="brand" onClick={() => navigate('/overview')}>
           <span aria-hidden="true">OP</span>
-          <strong>Open-PR</strong>
+          <strong>Review Studio</strong>
         </button>
         <button className="icon-button navigation-rail__close" onClick={onClose} aria-label="Close navigation">
           <X aria-hidden="true" />

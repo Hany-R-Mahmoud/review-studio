@@ -1,11 +1,11 @@
-# Open-PR Contributor Guide
+# Review Studio Contributor Guide
 
 ## Source of truth
 
 - Read `README.md` for setup and verification commands.
 - Read `PRODUCT.md` for trust, safety, and scope constraints.
 - Read `DESIGN.md` before changing the dashboard interface.
-- Treat `open_pr/registry.py` and the typed Pydantic/Zod contracts as capability truth.
+- Treat `review_studio/registry.py` and the typed Pydantic/Zod contracts as capability truth.
 
 ## Working rules
 

@@ -6,19 +6,19 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from open_pr import providers
-from open_pr.ai_context import build_ai_context, collect_action_evidence
-from open_pr.api import create_app
-from open_pr.handlers.maintainability import scan_type_safety
-from open_pr.handlers.models import (
+from pydantic import TypeAdapter
+from review_studio import providers
+from review_studio.ai_context import build_ai_context, collect_action_evidence
+from review_studio.api import create_app
+from review_studio.handlers.maintainability import scan_type_safety
+from review_studio.handlers.models import (
     ActionRequest,
     AnalysisSummary,
     HandlerSucceeded,
     ProviderRuntime,
 )
-from open_pr.schemas import AIContextPreviewResponse, AIUsageResponse, JobResponse
-from open_pr.ts_analysis import analyze_typescript
-from pydantic import TypeAdapter
+from review_studio.schemas import AIContextPreviewResponse, AIUsageResponse, JobResponse
+from review_studio.ts_analysis import analyze_typescript
 
 
 class MemoryCredentials:
@@ -74,9 +74,9 @@ def make_rich_workspace(root: Path) -> None:
             "-C",
             str(root),
             "-c",
-            "user.name=Open-PR Test",
+            "user.name=Review Studio Test",
             "-c",
-            "user.email=test@open-pr.local",
+            "user.email=test@review-studio.local",
             "commit",
             "-m",
             "fixture",
@@ -360,7 +360,7 @@ def test_context_preview_fallback_and_usage_ledger_work_end_to_end(
     monkeypatch.setattr(providers, "call_provider", respond)
     application = create_app(
         workspace_root=workspace,
-        database_path=tmp_path / "open-pr.sqlite3",
+        database_path=tmp_path / "review-studio.sqlite3",
         artifact_directory=tmp_path / "artifacts",
         credential_store=store,
     )
@@ -425,7 +425,7 @@ def test_daily_attempt_limit_preserves_deterministic_result(
     monkeypatch.setattr(providers, "call_provider", respond)
     application = create_app(
         workspace_root=workspace,
-        database_path=tmp_path / "open-pr.sqlite3",
+        database_path=tmp_path / "review-studio.sqlite3",
         artifact_directory=tmp_path / "artifacts",
         credential_store=MemoryCredentials(),
     )
@@ -493,7 +493,7 @@ def test_changed_context_after_preview_skips_remote_request(
     monkeypatch.setattr(providers, "call_provider", respond)
     application = create_app(
         workspace_root=workspace,
-        database_path=tmp_path / "open-pr.sqlite3",
+        database_path=tmp_path / "review-studio.sqlite3",
         artifact_directory=tmp_path / "artifacts",
         credential_store=MemoryCredentials(),
     )

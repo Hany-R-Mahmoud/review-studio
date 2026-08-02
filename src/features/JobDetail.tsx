@@ -183,7 +183,7 @@ export function JobDetail({ job, onBack, onCancel, onRetry }: JobDetailProps) {
             <div className="report-downloads" aria-label="Report downloads">
               <a
                 className="button"
-                download={`open-pr-${job.id}.json`}
+                download={`review-studio-${job.id}.json`}
                 href={downloadHref(
                 'application/json',
                 JSON.stringify(analysis, null, 2),
@@ -191,7 +191,7 @@ export function JobDetail({ job, onBack, onCancel, onRetry }: JobDetailProps) {
               ><Download aria-hidden="true" /> JSON</a>
               <a
                 className="button"
-                download={`open-pr-${job.id}.md`}
+                download={`review-studio-${job.id}.md`}
                 href={downloadHref(
                 'text/markdown',
                 analysis.outputs[0],
@@ -199,7 +199,7 @@ export function JobDetail({ job, onBack, onCancel, onRetry }: JobDetailProps) {
               ><Download aria-hidden="true" /> Markdown</a>
               <a
                 className="button"
-                download={`open-pr-${job.id}.html`}
+                download={`review-studio-${job.id}.html`}
                 href={downloadHref(
                 'text/html',
                 analysis.outputs[1],

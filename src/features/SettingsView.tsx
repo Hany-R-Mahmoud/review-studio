@@ -145,7 +145,7 @@ export function SettingsView() {
           <div><dt>Cache hits</dt><dd>{settings?.aiUsageSummary.cacheHits ?? 0}</dd></div>
           <div><dt>Estimated tokens</dt><dd>{((settings?.aiUsageSummary.estimatedInputTokens ?? 0) + (settings?.aiUsageSummary.estimatedOutputTokens ?? 0)).toLocaleString()}</dd></div>
         </dl>
-        <p className="availability-note">Token counts are conservative estimates when providers do not expose usage. Monetary cost remains unknown because Open-PR has no trusted model-price source.</p>
+        <p className="availability-note">Token counts are conservative estimates when providers do not expose usage. Monetary cost remains unknown because Review Studio has no trusted model-price source.</p>
         {usage.length === 0 ? <p className="empty-state">No AI action request has been recorded.</p> : <div className="job-list">{usage.slice(0, 20).map((record) => (
           <div className="job-row usage-row" key={record.id}>
             <span><strong>{record.actionId}</strong><small className="mono">{record.providerKind} · {record.model}</small></span>

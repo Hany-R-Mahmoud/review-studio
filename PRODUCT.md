@@ -1,6 +1,6 @@
-# Open-PR Product Contract
+# Review Studio Product Contract
 
-Open-PR is a local-first repository review control center for developers who need a truthful view of code-change evidence before opening or updating a pull request.
+Review Studio is a local-first repository review control center for developers who need a truthful view of code-change evidence before opening or updating a pull request.
 
 ## Core job
 
@@ -8,7 +8,7 @@ Open one local repository, understand its current Git state, run bounded review 
 
 ## Product truths
 
-- The canonical product and command name is **Open-PR** / `open-pr`.
+- The canonical product and command name is **Review Studio** / `review-studio`.
 - The control plane binds to loopback only and stores local state in SQLite.
 - Every action reports a real capability state: `ready`, `missing_prereq`, or `unconfigured_live`.
 - Demo or unavailable work never masquerades as a successful live analysis.

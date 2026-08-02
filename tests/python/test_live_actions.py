@@ -5,18 +5,18 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from open_pr.api import create_app
-from open_pr.handlers import github
-from open_pr.handlers.context import CheckDefinition
-from open_pr.handlers.models import (
+from pydantic import TypeAdapter
+from review_studio.api import create_app
+from review_studio.handlers import github
+from review_studio.handlers.context import CheckDefinition
+from review_studio.handlers.models import (
     ActionRequest,
     AnalysisSummary,
     HandlerBlocked,
     HandlerSucceeded,
 )
-from open_pr.handlers.runner import CommandResult
-from open_pr.schemas import ActionResponse, JobResponse
-from pydantic import TypeAdapter
+from review_studio.handlers.runner import CommandResult
+from review_studio.schemas import ActionResponse, JobResponse
 
 LIVE_ANALYSIS_ACTION_COUNT = 28
 
@@ -95,9 +95,9 @@ def make_analysis_workspace(root: Path) -> None:
             "-C",
             str(root),
             "-c",
-            "user.name=Open-PR Test",
+            "user.name=Review Studio Test",
             "-c",
-            "user.email=test@open-pr.local",
+            "user.email=test@review-studio.local",
             "commit",
             "-m",
             "fixture",
@@ -121,7 +121,7 @@ def test_registered_analysis_actions_have_live_handlers(tmp_path: Path) -> None:
     make_analysis_workspace(workspace_root)
     application = create_app(
         workspace_root=workspace_root,
-        database_path=tmp_path / "open-pr.sqlite3",
+        database_path=tmp_path / "review-studio.sqlite3",
     )
 
     # When: the dashboard requests every registered action.
@@ -146,7 +146,7 @@ def test_local_diff_analysis_returns_structured_evidence(tmp_path: Path) -> None
     make_analysis_workspace(workspace_root)
     application = create_app(
         workspace_root=workspace_root,
-        database_path=tmp_path / "open-pr.sqlite3",
+        database_path=tmp_path / "review-studio.sqlite3",
     )
 
     # When: the local PR analysis runs through the public job API.
@@ -185,9 +185,9 @@ def test_local_diff_analysis_includes_branch_commits_when_base_is_selected(
             "-C",
             str(workspace_root),
             "-c",
-            "user.name=Open-PR Test",
+            "user.name=Review Studio Test",
             "-c",
-            "user.email=test@open-pr.local",
+            "user.email=test@review-studio.local",
             "commit",
             "-m",
             "feature change",
@@ -201,7 +201,7 @@ def test_local_diff_analysis_includes_branch_commits_when_base_is_selected(
     )
     application = create_app(
         workspace_root=workspace_root,
-        database_path=tmp_path / "open-pr.sqlite3",
+        database_path=tmp_path / "review-studio.sqlite3",
     )
 
     # When: local analysis targets the main branch as its comparison base.
@@ -223,7 +223,7 @@ def test_local_diff_analysis_blocks_an_unknown_base_branch(tmp_path: Path) -> No
     make_analysis_workspace(workspace_root)
     application = create_app(
         workspace_root=workspace_root,
-        database_path=tmp_path / "open-pr.sqlite3",
+        database_path=tmp_path / "review-studio.sqlite3",
     )
 
     # When: local analysis receives a branch name Git cannot resolve.
@@ -241,7 +241,7 @@ def test_every_analysis_action_has_a_concrete_handler_result(tmp_path: Path) -> 
     make_analysis_workspace(workspace_root)
     application = create_app(
         workspace_root=workspace_root,
-        database_path=tmp_path / "open-pr.sqlite3",
+        database_path=tmp_path / "review-studio.sqlite3",
     )
 
     # When: each action executes through the real job engine.
@@ -274,7 +274,7 @@ def test_secret_scan_masks_detected_value(tmp_path: Path) -> None:
     )
     application = create_app(
         workspace_root=workspace_root,
-        database_path=tmp_path / "open-pr.sqlite3",
+        database_path=tmp_path / "review-studio.sqlite3",
     )
 
     # When: the live secret scanner runs.
@@ -297,7 +297,7 @@ def test_github_analysis_uses_fixed_read_adapter(
     # Given: network access, a GitHub CLI capability, and a validated PR number.
     workspace_root = tmp_path / "repo"
     make_analysis_workspace(workspace_root)
-    monkeypatch.setenv("OPEN_PR_ENABLE_NETWORK", "1")
+    monkeypatch.setenv("REVIEW_STUDIO_ENABLE_NETWORK", "1")
     monkeypatch.setattr(github, "run_check", _github_result)
 
     # When: GitHub analysis invokes its fixed read adapter.
@@ -344,7 +344,7 @@ def test_coverage_analysis_reads_bounded_lcov_artifact(tmp_path: Path) -> None:
     )
     application = create_app(
         workspace_root=workspace_root,
-        database_path=tmp_path / "open-pr.sqlite3",
+        database_path=tmp_path / "review-studio.sqlite3",
     )
 
     # When: coverage analysis runs through the public API.
@@ -371,7 +371,7 @@ def test_coverage_analysis_reads_cobertura_xml_artifact(tmp_path: Path) -> None:
     _ = (workspace_root / "coverage.xml").write_text(coverage_xml, encoding="utf-8")
     application = create_app(
         workspace_root=workspace_root,
-        database_path=tmp_path / "open-pr.sqlite3",
+        database_path=tmp_path / "review-studio.sqlite3",
     )
 
     with TestClient(application) as client:
@@ -395,7 +395,7 @@ def test_runtime_cluster_redacts_log_credentials(tmp_path: Path) -> None:
     )
     application = create_app(
         workspace_root=workspace_root,
-        database_path=tmp_path / "open-pr.sqlite3",
+        database_path=tmp_path / "review-studio.sqlite3",
     )
 
     # When: the runtime cluster is explained through the live handler.

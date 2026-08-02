@@ -12,7 +12,7 @@ import {
 describe('API boundary schemas', () => {
   it('rejects an incomplete workspace payload', () => {
     // Given
-    const payload: unknown = { repositoryName: 'open-pr' };
+    const payload: unknown = { repositoryName: 'review-studio' };
 
     // When
     const result = workspaceSchema.safeParse(payload);
@@ -50,8 +50,8 @@ describe('API boundary schemas', () => {
       findings: [],
       outputs: ['src/App.tsx'],
       provenance: {
-        handler: 'open-pr/pr.analyze_local@1',
-        workspace: '/workspace/open-pr',
+        handler: 'review-studio/pr.analyze_local@1',
+        workspace: '/workspace/review-studio',
         revision: 'abc123',
         sources: ['git diff --numstat HEAD'],
         networkUsed: false,

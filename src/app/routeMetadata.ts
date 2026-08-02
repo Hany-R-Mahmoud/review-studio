@@ -10,9 +10,9 @@ const DASHBOARD_DESCRIPTION =
 
 const STATIC_ROUTES: Record<string, RouteMetadata> = {
   '/overview': { title: 'Overview', description: DASHBOARD_DESCRIPTION },
-  '/history': { title: 'Job history', description: 'Local persisted Open-PR job history.' },
-  '/help': { title: 'Help', description: 'Open-PR action capabilities and prerequisites.' },
-  '/settings': { title: 'Settings', description: 'Local Open-PR runtime and AI provider settings.' },
+  '/history': { title: 'Job history', description: 'Local persisted Review Studio job history.' },
+  '/help': { title: 'Help', description: 'Review Studio action capabilities and prerequisites.' },
+  '/settings': { title: 'Settings', description: 'Local Review Studio runtime and AI provider settings.' },
 };
 
 export function normalizeRoute(pathname: string): string {
@@ -29,7 +29,7 @@ export function routeMetadata(route: string): RouteMetadata {
   if (pack) return { title: pack.name, description: pack.question };
 
   if (/^\/jobs\/[^/]+$/.test(normalized)) {
-    return { title: 'Execution evidence', description: 'Local Open-PR job evidence and provenance.' };
+    return { title: 'Execution evidence', description: 'Local Review Studio job evidence and provenance.' };
   }
 
   return { title: 'Page not found', description: DASHBOARD_DESCRIPTION };

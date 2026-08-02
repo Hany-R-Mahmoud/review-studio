@@ -3,10 +3,10 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from open_pr import cli
-from open_pr.api import create_app
-from open_pr.schemas import ActionResponse, JobResponse, RefreshResponse, WorkspaceResponse
 from pydantic import TypeAdapter
+from review_studio import cli
+from review_studio.api import create_app
+from review_studio.schemas import ActionResponse, JobResponse, RefreshResponse, WorkspaceResponse
 from starlette.websockets import WebSocketDisconnect
 from typer.testing import CliRunner
 
@@ -26,9 +26,9 @@ def make_git_workspace(root: Path) -> None:
             "-C",
             str(root),
             "-c",
-            "user.name=Open-PR Test",
+            "user.name=Review Studio Test",
             "-c",
-            "user.email=test@open-pr.local",
+            "user.email=test@review-studio.local",
             "commit",
             "-m",
             "fixture",
@@ -38,7 +38,7 @@ def make_git_workspace(root: Path) -> None:
     )
 
 
-def test_health_reports_open_pr_when_api_is_running() -> None:
+def test_health_reports_review_studio_when_api_is_running() -> None:
     # Given: a running local control-plane application.
     application = create_app()
 
@@ -48,7 +48,7 @@ def test_health_reports_open_pr_when_api_is_running() -> None:
 
     # Then: the service identifies itself without exposing credentials.
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "name": "Open-PR", "version": "0.1.0"}
+    assert response.json() == {"status": "ok", "name": "Review Studio", "version": "0.1.0"}
 
 
 def test_workspace_contract_uses_the_selected_repository(tmp_path: Path) -> None:
@@ -57,7 +57,7 @@ def test_workspace_contract_uses_the_selected_repository(tmp_path: Path) -> None
     make_git_workspace(workspace_root)
     application = create_app(
         workspace_root=workspace_root,
-        database_path=tmp_path / "open-pr.sqlite3",
+        database_path=tmp_path / "review-studio.sqlite3",
     )
 
     # When: the current workspace is requested.
@@ -80,7 +80,7 @@ def test_actions_expose_live_local_handlers_truthfully(tmp_path: Path) -> None:
     make_git_workspace(workspace_root)
     application = create_app(
         workspace_root=workspace_root,
-        database_path=tmp_path / "open-pr.sqlite3",
+        database_path=tmp_path / "review-studio.sqlite3",
     )
 
     # When: registered actions are listed.
@@ -113,7 +113,7 @@ def test_refresh_persists_a_terminal_git_status_job(tmp_path: Path) -> None:
     # Given: a clean Git workspace and isolated control-plane database.
     workspace_root = tmp_path / "repo"
     make_git_workspace(workspace_root)
-    database_path = tmp_path / "open-pr.sqlite3"
+    database_path = tmp_path / "review-studio.sqlite3"
     application = create_app(
         workspace_root=workspace_root,
         database_path=database_path,
@@ -144,7 +144,7 @@ def test_queued_job_responses_omit_absent_optional_values(tmp_path: Path) -> Non
     make_git_workspace(workspace_root)
     application = create_app(
         workspace_root=workspace_root,
-        database_path=tmp_path / "open-pr.sqlite3",
+        database_path=tmp_path / "review-studio.sqlite3",
     )
 
     # When: a queued job is created.
@@ -162,7 +162,7 @@ def test_queued_job_responses_omit_absent_optional_values(tmp_path: Path) -> Non
 
 
 def test_cli_help_exposes_only_loopback_server_options() -> None:
-    # Given: the canonical Open-PR command.
+    # Given: the canonical Review Studio command.
     command = cli.app
 
     # When: its help surface is requested.
@@ -182,12 +182,12 @@ def test_dashboard_build_is_served_from_the_control_plane(tmp_path: Path) -> Non
     static_directory = tmp_path / "dist"
     static_directory.mkdir()
     _ = (static_directory / "index.html").write_text(
-        "<!doctype html><title>Open-PR</title>",
+        "<!doctype html><title>Review Studio</title>",
         encoding="utf-8",
     )
     application = create_app(
         workspace_root=workspace_root,
-        database_path=tmp_path / "open-pr.sqlite3",
+        database_path=tmp_path / "review-studio.sqlite3",
         static_directory=static_directory,
     )
 
@@ -198,15 +198,15 @@ def test_dashboard_build_is_served_from_the_control_plane(tmp_path: Path) -> Non
 
     # Then: the same process serves the production UI and its history routes.
     assert response.status_code == 200
-    assert "<title>Open-PR</title>" in response.text
+    assert "<title>Review Studio</title>" in response.text
     assert response.headers["x-robots-tag"] == "noindex, nofollow, noarchive, nosnippet"
     assert deep_link.status_code == 200
-    assert "<title>Open-PR</title>" in deep_link.text
+    assert "<title>Review Studio</title>" in deep_link.text
 
 
 def test_dashboard_publishes_private_crawler_policy(tmp_path: Path) -> None:
-    # Given: Open-PR's loopback control plane.
-    application = create_app(database_path=tmp_path / "open-pr.sqlite3")
+    # Given: Review Studio's loopback control plane.
+    application = create_app(database_path=tmp_path / "review-studio.sqlite3")
 
     # When: a crawler requests the conventional policy endpoint.
     with TestClient(application) as client:
@@ -224,11 +224,11 @@ def test_dashboard_rejects_websocket_without_crashing_static_mount(tmp_path: Pat
     static_directory = tmp_path / "dist"
     static_directory.mkdir()
     _ = (static_directory / "index.html").write_text(
-        "<!doctype html><title>Open-PR</title>",
+        "<!doctype html><title>Review Studio</title>",
         encoding="utf-8",
     )
     application = create_app(
-        database_path=tmp_path / "open-pr.sqlite3",
+        database_path=tmp_path / "review-studio.sqlite3",
         static_directory=static_directory,
     )
 

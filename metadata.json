@@ -1,5 +1,5 @@
 {
-  "name": "Open-PR",
+  "name": "Review Studio",
   "description": "Local Repository Review Control Center Dashboard for code review, diff analysis, test impact, complexity, security, and release readiness.",
   "requestFramePermissions": [],
   "majorCapabilities": []

@@ -6,7 +6,7 @@ import { NavigationRail } from './NavigationRail';
 import { QuickActionDialog } from './QuickActionDialog';
 import { WorkspaceBar, type Theme } from './WorkspaceBar';
 
-const THEME_STORAGE_KEY = 'open-pr.theme';
+const THEME_STORAGE_KEY = 'review-studio.theme';
 
 function initialTheme(): Theme {
   try {
