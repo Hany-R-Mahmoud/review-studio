@@ -69,15 +69,26 @@ Replace `0.2.0` with the version actually selected. A tag is recommended for tra
 
 In GitHub, open **Actions → Publish Review Studio → Run workflow**, choose `testpypi`, and run it from the release commit. The workflow builds the dashboard, checks the lockfile, runs the full check command, builds the wheel and source distribution, and publishes through the configured Trusted Publisher.
 
-After the workflow succeeds, inspect [the TestPyPI project](https://test.pypi.org/project/review-studio/) and smoke-test the exact version:
+After the workflow succeeds, inspect [the TestPyPI project](https://test.pypi.org/project/review-studio/) and smoke-test the exact version. TestPyPI is not a complete mirror of PyPI, so install runtime dependencies from production PyPI and install the package itself from TestPyPI. This keeps the package-under-test exact without allowing stale TestPyPI dependency artifacts to win resolution:
 
 ```sh
-uv tool run \
-  --index https://test.pypi.org/simple/ \
-  --index https://pypi.org/simple/ \
-  --from review-studio==0.2.0 \
-  review-studio --help
+uv venv /tmp/review-studio-testpypi-0.2.0
+uv pip install \
+  --python /tmp/review-studio-testpypi-0.2.0/bin/python \
+  --index-url https://pypi.org/simple \
+  "aiosqlite>=0.21" "defusedxml>=0.7.1" "fastapi>=0.116" \
+  "keyring>=25.6" "orjson>=3.11" "platformdirs>=4.4" \
+  "pydantic-settings>=2.10" "sqlalchemy[asyncio]>=2.0" \
+  "typer>=0.16" "uvicorn[standard]>=0.35"
+uv pip install \
+  --python /tmp/review-studio-testpypi-0.2.0/bin/python \
+  --no-deps \
+  --index-url https://test.pypi.org/simple \
+  review-studio==0.2.0
+/tmp/review-studio-testpypi-0.2.0/bin/review-studio --help
 ```
+
+Replace `0.2.0` in the temporary environment path and package requirement with the release being tested. Do not use `--index-strategy unsafe-best-match` for this check; it can select unrelated or stale packages from TestPyPI.
 
 ## 5. Publish to PyPI
 
