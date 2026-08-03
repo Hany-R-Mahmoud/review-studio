@@ -85,8 +85,16 @@ uv pip install \
   --no-deps \
   --index-url https://test.pypi.org/simple \
   review-studio==0.2.0
-/tmp/review-studio-testpypi-0.2.0/bin/review-studio --help
+/tmp/review-studio-testpypi-0.2.0/bin/review-studio --no-open --port 3999
 ```
+
+In a second terminal, confirm the packaged dashboard responds:
+
+```sh
+curl -fsS http://127.0.0.1:3999/overview | head -c 200
+```
+
+Stop the first terminal with `Ctrl-C` after the check. This verifies the installed entry point, loopback server, and bundled dashboard rather than only checking command-line help text.
 
 Replace `0.2.0` in the temporary environment path and package requirement with the release being tested. Do not use `--index-strategy unsafe-best-match` for this check; it can select unrelated or stale packages from TestPyPI.
 
@@ -94,8 +102,10 @@ Replace `0.2.0` in the temporary environment path and package requirement with t
 
 Only after the TestPyPI package and smoke test are correct, run the same workflow with target `pypi`. Confirm the exact version at [PyPI](https://pypi.org/project/review-studio/), then smoke-test it from a clean working directory:
 
+Start the installed package on a temporary loopback port and request `/overview` as above, replacing the TestPyPI environment path with the production install or using a fresh environment from PyPI. Refresh the package index when checking immediately after publication:
+
 ```sh
-uv tool run --from review-studio==0.2.0 review-studio --help
+uv tool run --refresh --from review-studio==0.2.0 review-studio --no-open --port 3999
 ```
 
 The workflow uses short-lived GitHub OIDC credentials through the PyPI/TestPyPI Trusted Publisher configuration; no long-lived PyPI token is stored in the repository.
