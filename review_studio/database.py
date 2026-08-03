@@ -36,6 +36,8 @@ from review_studio.schemas import (
     ReviewSessionResponse,
 )
 
+SQLITE_BUSY_TIMEOUT_SECONDS = 30
+
 
 @final
 class Database:
@@ -43,7 +45,10 @@ class Database:
 
     def __init__(self, path: Path) -> None:
         """Create an isolated SQLite engine for one control plane."""
-        self._engine: AsyncEngine = create_async_engine(f"sqlite+aiosqlite:///{path}")
+        self._engine: AsyncEngine = create_async_engine(
+            f"sqlite+aiosqlite:///{path}",
+            connect_args={"timeout": SQLITE_BUSY_TIMEOUT_SECONDS},
+        )
         self._sessions: async_sessionmaker[AsyncSession] = async_sessionmaker(
             self._engine, expire_on_commit=False
         )
@@ -51,6 +56,11 @@ class Database:
     async def initialize(self) -> None:
         """Apply the idempotent version-three local schema migration."""
         async with self._engine.begin() as connection:
+            _ = await connection.exec_driver_sql("PRAGMA journal_mode = WAL")
+            _ = await connection.exec_driver_sql("PRAGMA synchronous = NORMAL")
+            _ = await connection.exec_driver_sql(
+                f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_SECONDS * 1000}"
+            )
             await connection.run_sync(Base.metadata.create_all)
             _ = await connection.exec_driver_sql("PRAGMA user_version = 3")
 
@@ -299,6 +309,43 @@ class Database:
                     and current_digest != record.worktree_digest,
                 }
             )
+
+    async def get_latest_review(
+        self,
+        workspace_id: str,
+        action_id: str,
+        *,
+        exclude_job_id: str | None = None,
+    ) -> ReviewSessionResponse | None:
+        """Load latest review session for deterministic cross-revision triage."""
+        async with self._sessions() as session:
+            query = (
+                select(ReviewRecord)
+                .where(
+                    ReviewRecord.workspace_id == workspace_id,
+                    ReviewRecord.action_id == action_id,
+                )
+                .order_by(ReviewRecord.created_at.desc())
+                .limit(1)
+            )
+            if exclude_job_id is not None:
+                query = query.where(ReviewRecord.job_id != exclude_job_id)
+            record = (await session.execute(query)).scalar_one_or_none()
+            if record is None:
+                return None
+            result = await session.execute(
+                select(FindingRecord)
+                .where(FindingRecord.review_id == record.id)
+                .order_by(FindingRecord.id.asc())
+            )
+            findings = [
+                ReviewFindingResponse.model_validate_json(item.payload).model_copy(
+                    update={"status": item.status, "reason": item.reason}
+                )
+                for item in result.scalars()
+            ]
+            payload = ReviewSessionResponse.model_validate_json(record.payload)
+            return payload.model_copy(update={"findings": findings})
 
     async def update_finding(
         self, review_id: str, finding_id: str, status: str, reason: str | None

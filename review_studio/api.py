@@ -10,10 +10,11 @@ from urllib.parse import urlparse
 import orjson
 from anyio.to_thread import run_sync
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from platformdirs import user_data_path
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy.exc import OperationalError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.status import HTTP_404_NOT_FOUND
@@ -291,7 +292,9 @@ def register_ai_routes(application: FastAPI, database: Database, root: Path) -> 
     async def _preview(payload: AIContextPreviewRequest) -> AIContextPreviewResponse:
         if payload.action_id not in AI_ENRICHABLE_ACTIONS:
             raise HTTPException(status_code=422, detail="Action does not support AI enhancement")
-        evidence = await run_sync(collect_action_evidence, root, payload.input)
+        evidence = await run_sync(
+            collect_action_evidence, root, payload.input, payload.action_id
+        )
         outcome = await run_sync(
             execute_action,
             ActionRequest(
@@ -462,6 +465,25 @@ def create_app(
         await database.dispose()
 
     application = FastAPI(title="Review Studio", lifespan=lifespan)
+
+    async def database_error_handler(_: Request, error: Exception) -> JSONResponse:
+        """Turn local SQLite contention into an actionable API response."""
+        if "database is locked" in str(error).lower():
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "detail": (
+                        "The local Review Studio database is busy. Close other Review Studio "
+                        "processes, then retry the action."
+                    )
+                },
+            )
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "The local Review Studio database operation failed."},
+        )
+
+    application.add_exception_handler(OperationalError, database_error_handler)
     application.add_middleware(
         TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"]
     )

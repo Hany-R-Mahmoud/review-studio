@@ -154,6 +154,10 @@ def audit_vulnerabilities(request: ActionRequest) -> HandlerOutcome:
             recommendation=(
                 "Run a configured lockfile-aware advisory adapter before claiming safety."
             ),
+            validation_hint=(
+                "Run the configured lockfile-aware advisory command and retain its database "
+                "and timestamp with the review."
+            ),
         ),
     )
     return complete_action(

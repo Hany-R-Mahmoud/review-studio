@@ -10,8 +10,15 @@ from fastapi.testclient import TestClient
 from pydantic import TypeAdapter
 from review_studio import providers
 from review_studio.api import create_app
+from review_studio.config import load_review_config
+from review_studio.handlers.github import parse_pull_request_patch
 from review_studio.handlers.models import AnalysisSummary, ProviderRuntime
-from review_studio.schemas import AIContextPreviewResponse, ArtifactResponse, JobResponse
+from review_studio.schemas import (
+    AIContextPreviewResponse,
+    ArtifactResponse,
+    JobResponse,
+    ReviewSessionResponse,
+)
 
 
 class MemoryCredentials:
@@ -57,6 +64,54 @@ def test_openai_compatible_endpoint_accepts_base_or_full_route() -> None:
     assert full_url == "https://integrate.api.nvidia.com/v1/chat/completions"
     assert base_url == full_url
     assert headers["accept"] == "application/json"
+
+
+def test_repository_review_policy_loads_bounded_rules_and_ignores(tmp_path: Path) -> None:
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    _ = (workspace / ".review-studio").mkdir()
+    _ = (workspace / ".review-studio" / "config.toml").write_text(
+        """
+version = 1
+review_model = "review-model"
+triage_model = "triage-model"
+context = "Prefer evidence-backed findings."
+ignore = ["generated/**"]
+
+[[rules]]
+id = "security-boundary"
+description = "Review changed authentication boundaries."
+severity = "high"
+paths = ["src/auth/**"]
+""",
+        encoding="utf-8",
+    )
+
+    config = load_review_config(workspace)
+
+    assert config.review_model == "review-model"
+    assert config.triage_model == "triage-model"
+    assert config.is_ignored("generated/client.ts") is True
+    assert config.rules_for("src/auth/login.py")[0].severity == "high"
+
+
+def test_pull_request_patch_parser_preserves_changed_lines_and_counts() -> None:
+    patch = """diff --git a/src/main.ts b/src/main.ts
+--- a/src/main.ts
++++ b/src/main.ts
+@@ -1,3 +1,3 @@
+ export const answer = 41;
+-export const oldName = true;
++export const newName = true;
+ export const done = true;
+"""
+
+    evidence = parse_pull_request_patch(patch)
+
+    assert evidence.changed_files == ("src/main.ts",)
+    assert evidence.additions == 1
+    assert evidence.deletions == 1
+    assert evidence.changed_lines == (("src/main.ts", (2,)),)
 
 
 def make_workspace(root: Path) -> None:
@@ -357,6 +412,13 @@ def test_review_persists_reloads_becomes_stale_and_creates_audited_files(tmp_pat
     )
     assert list((workspace / ".review-studio" / "reviews").glob("review-studio-review-*.md"))
 
+    unchanged = create_app(
+        workspace_root=workspace, database_path=database, artifact_directory=artifacts
+    )
+    with TestClient(unchanged) as client:
+        reloaded_after_export = client.get(f"/api/reviews/{review_id}")
+    assert reloaded_after_export.json()["stale"] is False
+
     _ = (workspace / "new-untracked.py").write_text("print('changed')\n", encoding="utf-8")
     restarted = create_app(
         workspace_root=workspace, database_path=database, artifact_directory=artifacts
@@ -371,3 +433,81 @@ def test_review_persists_reloads_becomes_stale_and_creates_audited_files(tmp_pat
         assert connection.execute("PRAGMA user_version").fetchone() == (3,)
     finally:
         connection.close()
+
+
+def test_revision_triage_carries_same_revision_status_and_reopens_after_change(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "repo"
+    database = tmp_path / "review-studio.sqlite3"
+    make_workspace(workspace)
+    sensitive = workspace / "security" / "token.ts"
+    sensitive.parent.mkdir()
+    _ = sensitive.write_text("export const token = true;\n", encoding="utf-8")
+    application = create_app(
+        workspace_root=workspace,
+        database_path=database,
+        artifact_directory=tmp_path / "artifacts",
+    )
+
+    with TestClient(application) as client:
+        first = client.post(
+            "/api/jobs", json={"actionId": "pr.analyze_local", "input": {"baseBranch": "main"}}
+        )
+        first_job = wait_for_job(client, JobResponse.model_validate_json(first.content).id)
+        assert first_job.summary is not None
+        first_review_id = first_job.summary["reviewSessionId"]
+        assert isinstance(first_review_id, str)
+        first_review = ReviewSessionResponse.model_validate_json(
+            client.get(f"/api/reviews/{first_review_id}").content
+        )
+        finding_id = next(
+            item.id
+            for item in first_review.findings
+            if item.payload.get("path") == "security/"
+        )
+        dismissed = client.patch(
+            f"/api/reviews/{first_review_id}/findings/{finding_id}",
+            json={"status": "dismissed", "reason": "Reviewed locally."},
+        )
+        second = client.post(
+            "/api/jobs", json={"actionId": "pr.analyze_local", "input": {"baseBranch": "main"}}
+        )
+        second_job = wait_for_job(client, JobResponse.model_validate_json(second.content).id)
+        assert second_job.summary is not None
+        second_review_id = second_job.summary["reviewSessionId"]
+        assert isinstance(second_review_id, str)
+        second_review = ReviewSessionResponse.model_validate_json(
+            client.get(f"/api/reviews/{second_review_id}").content
+        )
+
+        _ = sensitive.write_text("export const token = false;\n", encoding="utf-8")
+        third = client.post(
+            "/api/jobs", json={"actionId": "pr.analyze_local", "input": {"baseBranch": "main"}}
+        )
+        third_job = wait_for_job(client, JobResponse.model_validate_json(third.content).id)
+        assert third_job.summary is not None
+        third_review_id = third_job.summary["reviewSessionId"]
+        assert isinstance(third_review_id, str)
+        third_review = ReviewSessionResponse.model_validate_json(
+            client.get(f"/api/reviews/{third_review_id}").content
+        )
+
+    assert dismissed.status_code == 200
+    second_status = next(
+        item.status
+        for item in second_review.findings
+        if item.payload.get("path") == "security/"
+    )
+    third_status = next(
+        item.status
+        for item in third_review.findings
+        if item.payload.get("path") == "security/"
+    )
+    assert second_status == "dismissed"
+    assert third_status == "open"
+    metrics = third_job.summary["metrics"]
+    assert isinstance(metrics, dict)
+    reopened = metrics["triageReopenedFindings"]
+    assert isinstance(reopened, int)
+    assert reopened >= 1

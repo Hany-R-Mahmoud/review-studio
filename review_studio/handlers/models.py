@@ -17,6 +17,8 @@ type FindingSeverity = Literal["critical", "high", "medium", "low", "info"]
 type FindingConfidence = Literal["verified", "inferred", "unknown"]
 type VerificationState = Literal["verified", "unverified", "unknown"]
 type FindingStatus = Literal["open", "dismissed", "resolved", "reopened"]
+type VisualizationNodeKind = Literal["file", "directory"]
+type VisualizationEdgeKind = Literal["directory_membership"]
 
 
 class ArtifactEvidence(ApiModel):
@@ -50,6 +52,7 @@ class FindingEvidence(ApiModel):
     verification_state: VerificationState = "unverified"
     impact: str = "Review the linked evidence before merging."
     recommendation: str
+    validation_hint: str | None = None
     tool: str = "review-studio"
     rule_id: str | None = None
     status: FindingStatus = "open"
@@ -68,6 +71,40 @@ class AnalysisProvenance(ApiModel):
     worktree_digest: str | None = None
 
 
+class VisualizationNode(ApiModel):
+    """A bounded node in a rendered change-topology graph."""
+
+    id: str
+    label: str
+    kind: VisualizationNodeKind
+    path: str | None = None
+    weight: int = 1
+    additions: int = 0
+    deletions: int = 0
+
+
+class VisualizationEdge(ApiModel):
+    """A truthful relationship represented by a visualization."""
+
+    source: str
+    target: str
+    kind: VisualizationEdgeKind
+    weight: int = 1
+
+
+class ChangeTopologyVisualization(ApiModel):
+    """File-to-directory topology; this is not a dependency graph."""
+
+    id: str
+    title: str
+    kind: Literal["change_topology"] = "change_topology"
+    schema_version: int = 1
+    description: str
+    nodes: list[VisualizationNode]
+    edges: list[VisualizationEdge]
+    truncated: bool = False
+
+
 class AnalysisSummary(ApiModel):
     """Normalized action result rendered by the dashboard."""
 
@@ -79,6 +116,7 @@ class AnalysisSummary(ApiModel):
     findings: list[FindingEvidence]
     outputs: list[str]
     artifacts: list[ArtifactEvidence] = Field(default_factory=list)
+    visualizations: list[ChangeTopologyVisualization] = Field(default_factory=list)
     review_session_id: str | None = None
     provenance: AnalysisProvenance
 
@@ -92,6 +130,7 @@ class AnalysisDetails:
     findings: tuple[FindingEvidence, ...] = ()
     outputs: tuple[str, ...] = ()
     artifacts: tuple[ArtifactEvidence, ...] = ()
+    visualizations: tuple[ChangeTopologyVisualization, ...] = ()
     sources: tuple[str, ...] = ()
     completeness: Completeness = "complete"
     network_used: bool = False
@@ -117,6 +156,7 @@ class FindingDetails:
     impact: str = "Review the linked evidence before merging."
     tool: str = "review-studio"
     rule_id: str | None = None
+    validation_hint: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

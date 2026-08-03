@@ -14,15 +14,24 @@ from review_studio.handlers.models import (
     ActionRequest,
     AnalysisDetails,
     ArtifactEvidence,
+    ChangeTopologyVisualization,
     FindingDetails,
     HandlerBlocked,
     HandlerOutcome,
+    VisualizationEdge,
+    VisualizationNode,
 )
 from review_studio.repository import inspect_git, run_git
 
 SENSITIVE_PARTS: Final[frozenset[str]] = frozenset(
     {"auth", "credential", "migration", "payment", "security", "token"}
 )
+
+
+def _directory_for(path: str) -> str:
+    """Return a stable display group for one repository-relative path."""
+    parent = str(Path(path).parent)
+    return parent if parent != "." else "(root)"
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +137,11 @@ def analyze_local(request: ActionRequest) -> HandlerOutcome:
                     category="test-impact",
                     severity="low",
                     recommendation="Confirm existing tests cover the changed behavior.",
+                    rule_id="test-impact/no-changed-test-files",
+                    validation_hint=(
+                        "Run the repository's focused test command for the changed module "
+                        "and add a regression test if coverage is absent."
+                    ),
                 ),
             ),
         )
@@ -165,11 +179,61 @@ def analyze_local(request: ActionRequest) -> HandlerOutcome:
 
 
 def build_visuals(request: ActionRequest) -> HandlerOutcome:
-    """Build bounded heatmap and timeline-ready change data."""
+    """Build a bounded, truthful file-to-directory change topology."""
     evidence = evidence_for(request)
     changed = evidence.diff.changed_files
+    stats = {path: (added, removed) for path, added, removed in evidence.diff.file_stats}
+    nodes: list[VisualizationNode] = []
+    edges: list[VisualizationEdge] = []
+    directories = sorted({_directory_for(path) for path in changed})
+    for directory in directories:
+        directory_id = f"directory:{directory}"
+        nodes.append(
+            VisualizationNode(
+                id=directory_id,
+                label=directory,
+                kind="directory",
+                path=None if directory == "(root)" else directory,
+                weight=sum(
+                    max(1, sum(stats.get(path, (0, 0))))
+                    for path in changed
+                    if _directory_for(path) == directory
+                ),
+            )
+        )
+    for path in changed:
+        added, removed = stats.get(path, (0, 0))
+        weight = max(1, added + removed)
+        directory = _directory_for(path)
+        nodes.append(
+            VisualizationNode(
+                id=f"file:{path}",
+                label=Path(path).name or path,
+                kind="file",
+                path=path,
+                weight=weight,
+                additions=added,
+                deletions=removed,
+            )
+        )
+        edges.append(
+            VisualizationEdge(
+                source=f"file:{path}",
+                target=f"directory:{directory}",
+                kind="directory_membership",
+                weight=weight,
+            )
+        )
+    graph = ChangeTopologyVisualization(
+        id="change-topology",
+        title="Changed-file topology",
+        description="Edges show directory membership; they do not represent code dependencies.",
+        nodes=nodes,
+        edges=edges,
+        truncated=evidence.truncated,
+    )
     outputs = tuple(
-        f"{path}: weight={max(1, evidence.diff.additions + evidence.diff.deletions)}"
+        f"{path}: weight={next((node.weight for node in nodes if node.path == path), 1)}"
         for path in changed
     )
     return complete_action(
@@ -177,8 +241,14 @@ def build_visuals(request: ActionRequest) -> HandlerOutcome:
         evidence,
         AnalysisDetails(
             overview=f"Built visualization-ready evidence for {len(changed)} changed files.",
-            metrics={"nodes": len(changed), "edges": 0, "truncated": evidence.truncated},
+            metrics={
+                "nodes": len(nodes),
+                "edges": len(edges),
+                "changedFiles": len(changed),
+                "truncated": evidence.truncated,
+            },
             outputs=outputs,
+            visualizations=(graph,),
             sources=("bounded Git diff",),
             completeness="partial" if evidence.truncated else "complete",
         ),
@@ -198,6 +268,27 @@ def generate_summary(request: ActionRequest) -> HandlerOutcome:
         f"{changed_list}\n\n"
         "## Verification\n\nRun the approved repository checks before release."
     )
+    artifacts: tuple[ArtifactEvidence, ...] = ()
+    if request.artifact_root is not None and request.job_id is not None:
+        stored = write_artifact(
+            request.artifact_root,
+            job_id=request.job_id,
+            review_id=None,
+            name=f"review-studio-summary-{evidence.git.revision[:7]}.md",
+            media_type="text/markdown",
+            content=markdown,
+        )
+        artifacts = (
+            ArtifactEvidence(
+                id=stored.id,
+                name=stored.name,
+                media_type=stored.media_type,
+                size_bytes=stored.size_bytes,
+                sha256=stored.sha256,
+                storage_path=stored.storage_path,
+                provenance=f"review-studio/{request.action_id}@2",
+            ),
+        )
     return complete_action(
         request,
         evidence,
@@ -205,6 +296,7 @@ def generate_summary(request: ActionRequest) -> HandlerOutcome:
             overview="Generated a deterministic Markdown summary from the current diff.",
             metrics={"changedFiles": len(changed), "summaryCharacters": len(markdown)},
             outputs=(markdown,),
+            artifacts=artifacts,
             sources=("bounded Git diff",),
         ),
     )

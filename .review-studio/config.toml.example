@@ -1,0 +1,17 @@
+version = 1
+
+# Optional provider/model hints. Credentials remain in the local OS Keychain.
+review_model = ""
+triage_model = "deterministic"
+
+# Repository-specific reviewer context. Keep this factual and bounded.
+context = "Prefer concrete, evidence-linked findings. Do not claim verification without a check result."
+
+# Exclude generated or vendored paths from optional AI context.
+ignore = ["generated/**", "vendor/**"]
+
+[[rules]]
+id = "security-boundary"
+description = "Review changed authentication, authorization, and secret-handling boundaries."
+severity = "high"
+paths = ["**/auth/**", "**/security/**"]

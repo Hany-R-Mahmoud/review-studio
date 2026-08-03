@@ -105,6 +105,7 @@ export interface Finding {
   verificationState: 'verified' | 'unverified' | 'dismissed';
   impact: string;
   recommendation: string;
+  validationHint?: string;
   provenance: {
     tool: string;
     ruleId?: string;
@@ -114,6 +115,7 @@ export interface Finding {
 
 export type VisualizationKind =
   | 'diff'
+  | 'change_topology'
   | 'heatmap'
   | 'dependency_graph'
   | 'related_code_graph'
@@ -133,6 +135,34 @@ export interface VisualizationData {
   data: Record<string, unknown>;
   sourceFindingIds?: string[];
   generatedAt: string;
+}
+
+export interface ChangeTopologyNode {
+  id: string;
+  label: string;
+  kind: 'file' | 'directory';
+  path?: string | null;
+  weight: number;
+  additions: number;
+  deletions: number;
+}
+
+export interface ChangeTopologyEdge {
+  source: string;
+  target: string;
+  kind: 'directory_membership';
+  weight: number;
+}
+
+export interface ChangeTopologyVisualization {
+  id: string;
+  title: string;
+  kind: 'change_topology';
+  schemaVersion: number;
+  description: string;
+  nodes: ChangeTopologyNode[];
+  edges: ChangeTopologyEdge[];
+  truncated: boolean;
 }
 
 export interface Artifact {

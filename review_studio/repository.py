@@ -24,6 +24,39 @@ MANIFEST_NAMES: Final[frozenset[str]] = frozenset(
 GIT_TIMEOUT_SECONDS: Final[int] = 10
 STATUS_PREFIX_LENGTH: Final[int] = 3
 MAX_UNTRACKED_HASH_BYTES: Final[int] = 8 * 1024 * 1024
+REVIEW_ARTIFACT_PARTS: Final[int] = 2
+GENERATED_DIRECTORIES: Final[frozenset[str]] = frozenset(
+    {
+        ".cache",
+        ".git",
+        ".next",
+        ".nuxt",
+        ".parcel-cache",
+        ".svelte-kit",
+        ".turbo",
+        ".venv",
+        ".vercel",
+        "__pycache__",
+        "build",
+        "dist",
+        "node_modules",
+        "out",
+    }
+)
+
+
+def is_generated_repository_path(relative: str) -> bool:
+    """Return whether a path is generated output rather than reviewable source."""
+    return any(part in GENERATED_DIRECTORIES for part in Path(relative).parts)
+
+
+def is_review_artifact_path(relative: str) -> bool:
+    """Return whether a path is a Review Studio output copy."""
+    parts = Path(relative).parts
+    return len(parts) >= REVIEW_ARTIFACT_PARTS and parts[:REVIEW_ARTIFACT_PARTS] == (
+        ".review-studio",
+        "reviews",
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +86,8 @@ def worktree_fingerprint(root: Path, snapshot: GitSnapshot | None = None) -> str
     untracked = run_git(root, ["ls-files", "--others", "--exclude-standard", "-z"])
     if untracked is not None and untracked.returncode == 0:
         for relative in sorted(path for path in untracked.stdout.split("\0") if path):
+            if is_generated_repository_path(relative) or is_review_artifact_path(relative):
+                continue
             digest.update(relative.encode(errors="replace"))
             candidate = (root / relative).resolve()
             try:
@@ -101,7 +136,9 @@ def inspect_git(root: Path) -> GitSnapshot:
         if len(entry) <= STATUS_PREFIX_LENGTH:
             continue
         status = entry[:2]
-        changed_files.append(entry[STATUS_PREFIX_LENGTH:])
+        relative = entry[STATUS_PREFIX_LENGTH:]
+        if not is_generated_repository_path(relative) and not is_review_artifact_path(relative):
+            changed_files.append(relative)
         if "R" in status or "C" in status:
             entry_index += 1
     return GitSnapshot(
