@@ -163,6 +163,71 @@ def test_local_diff_analysis_returns_structured_evidence(tmp_path: Path) -> None
     assert summary.metrics["changedFiles"] == 1
 
 
+def test_full_review_writes_evidence_markdown_and_excludes_generated_bundles(
+    tmp_path: Path,
+) -> None:
+    # Given: a changed source file and a generated bundle containing the same risky pattern.
+    workspace_root = tmp_path / "repo"
+    make_analysis_workspace(workspace_root)
+    _ = (workspace_root / "src" / "payment.ts").write_text(
+        "export function total(value: string): number { return eval(value); }\n",
+        encoding="utf-8",
+    )
+    generated = workspace_root / ".next" / "dev"
+    generated.mkdir(parents=True)
+    _ = (generated / "bundle.js").write_text("eval(userInput);\n", encoding="utf-8")
+    application = create_app(
+        workspace_root=workspace_root,
+        database_path=tmp_path / "review-studio.sqlite3",
+        artifact_directory=tmp_path / "artifacts",
+    )
+
+    # When: the production full-review action runs through the public API.
+    with TestClient(application) as client:
+        _, job = run_job(client, "review.run_full")
+        assert job.summary is not None
+        summary = AnalysisSummary.model_validate(job.summary)
+        assert len(summary.artifacts) == 1
+        downloaded = client.get(f"/api/artifacts/{summary.artifacts[0].id}/download")
+
+    # Then: the artifact is useful evidence, and generated output does not create findings.
+    assert downloaded.status_code == 200
+    assert ".next/" not in downloaded.text
+    assert "Code evidence:" in downloaded.text
+    assert "Rule: `security/dynamic-code-execution`" in downloaded.text
+    assert "Validation:" in downloaded.text
+    assert all(".next/" not in str(finding.path) for finding in summary.findings)
+
+
+def test_visualize_pr_changes_returns_a_renderable_change_topology(
+    tmp_path: Path,
+) -> None:
+    # Given: a repository with one changed file under a source directory.
+    workspace_root = tmp_path / "repo"
+    make_analysis_workspace(workspace_root)
+    application = create_app(
+        workspace_root=workspace_root,
+        database_path=tmp_path / "review-studio.sqlite3",
+    )
+
+    # When: the visualization action runs through the public job API.
+    with TestClient(application) as client:
+        _, job = run_job(client, "pr.build_visuals")
+
+    # Then: the result contains graph data whose links have explicit semantics.
+    assert job.summary is not None
+    summary = AnalysisSummary.model_validate(job.summary)
+    assert job.status == "succeeded"
+    assert summary.metrics["edges"] == 1
+    assert len(summary.visualizations) == 1
+    graph = summary.visualizations[0]
+    assert graph.kind == "change_topology"
+    assert {node.kind for node in graph.nodes} == {"directory", "file"}
+    assert graph.edges[0].kind == "directory_membership"
+    assert graph.edges[0].source.startswith("file:")
+    assert graph.edges[0].target.startswith("directory:")
+
+
 def test_local_diff_analysis_includes_branch_commits_when_base_is_selected(
     tmp_path: Path,
 ) -> None:
@@ -261,6 +326,79 @@ def test_every_analysis_action_has_a_concrete_handler_result(tmp_path: Path) -> 
     # Then: every action produces evidence or a precise runtime prerequisite result.
     assert all(job.error_code != "HANDLER_NOT_FOUND" for job in jobs)
     assert all(job.status in {"succeeded", "blocked", "failed"} for job in jobs)
+
+
+def test_generate_pr_summary_completes_through_public_job_api(tmp_path: Path) -> None:
+    # Given: a local repository with a readable diff and no remote provider configured.
+    workspace_root = tmp_path / "repo"
+    make_analysis_workspace(workspace_root)
+    application = create_app(
+        workspace_root=workspace_root,
+        database_path=tmp_path / "review-studio.sqlite3",
+    )
+
+    # When: the deterministic PR summary action is submitted.
+    with TestClient(application) as client:
+        status_code, job = run_job(client, "pr.generate_summary")
+
+    # Then: the summary is a local terminal result and does not require AI or GitHub access.
+    assert status_code == 202
+    assert job.status == "succeeded"
+    assert job.summary is not None
+    assert job.summary["actionId"] == "pr.generate_summary"
+
+
+def test_generate_pr_summary_persists_downloadable_markdown_artifact(tmp_path: Path) -> None:
+    # Given: a local repository and the isolated application artifact store.
+    workspace_root = tmp_path / "repo"
+    artifact_root = tmp_path / "artifacts"
+    make_analysis_workspace(workspace_root)
+    application = create_app(
+        workspace_root=workspace_root,
+        database_path=tmp_path / "review-studio.sqlite3",
+        artifact_directory=artifact_root,
+    )
+
+    # When: the summary is generated through the public job API.
+    with TestClient(application) as client:
+        _, job = run_job(client, "pr.generate_summary")
+        assert job.summary is not None
+        summary = AnalysisSummary.model_validate(job.summary)
+        assert len(summary.artifacts) == 1
+        artifact = summary.artifacts[0]
+        downloaded = client.get(f"/api/artifacts/{artifact.id}/download")
+
+    # Then: the Markdown is persisted, downloadable, and content-addressed.
+    assert downloaded.status_code == 200
+    assert downloaded.headers["content-type"].startswith("text/markdown")
+    assert downloaded.text.startswith("## Change summary")
+    assert "## Reviewer focus" in downloaded.text
+    assert artifact.name.endswith(".md")
+    assert artifact.size_bytes == len(downloaded.content)
+    assert artifact.sha256
+
+
+def test_github_pr_analysis_reports_network_policy_block_without_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Given: a valid PR target and the default network-disabled policy.
+    workspace_root = tmp_path / "repo"
+    make_analysis_workspace(workspace_root)
+    monkeypatch.delenv("REVIEW_STUDIO_ENABLE_NETWORK", raising=False)
+    application = create_app(
+        workspace_root=workspace_root,
+        database_path=tmp_path / "review-studio.sqlite3",
+    )
+
+    # When: GitHub analysis is submitted without explicitly enabling its adapter.
+    with TestClient(application) as client:
+        _, job = run_job(client, "pr.analyze_github", {"prNumber": 42})
+
+    # Then: the user receives a safe, actionable block rather than a fake result.
+    assert job.status == "blocked"
+    assert job.error_code == "NETWORK_DISABLED"
+    assert job.error_message is not None
+    assert "REVIEW_STUDIO_ENABLE_NETWORK=1" in job.error_message
 
 
 def test_secret_scan_masks_detected_value(tmp_path: Path) -> None:

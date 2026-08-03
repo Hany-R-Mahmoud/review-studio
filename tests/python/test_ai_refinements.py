@@ -408,6 +408,67 @@ def test_context_preview_fallback_and_usage_ledger_work_end_to_end(
     assert "PACK-SPECIFIC EVIDENCE" not in serialized
 
 
+def test_generate_summary_ai_pass_creates_auditable_enriched_artifact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Given: an explicitly configured provider and a previewed summary context.
+    workspace = tmp_path / "repo"
+    make_rich_workspace(workspace)
+
+    def respond(_runtime: ProviderRuntime, prompt: str, *, validation: bool = False) -> str:
+        if validation:
+            return "CONNECTED"
+        assert "pr.generate_summary" in prompt
+        return (
+            '{"findings":[{"path":"src/payment.ts","line":3,"severity":"low",'
+            '"category":"review-priority","title":"Cover the negative branch",'
+            '"explanation":"The changed branch needs a regression test.",'
+            '"impact":"A regression may go unnoticed.",'
+            '"recommendation":"Add a focused negative-value test."}]}'
+        )
+
+    monkeypatch.setattr(providers, "call_provider", respond)
+    application = create_app(
+        workspace_root=workspace,
+        database_path=tmp_path / "review-studio.sqlite3",
+        artifact_directory=tmp_path / "artifacts",
+        credential_store=MemoryCredentials(),
+    )
+
+    with TestClient(application) as client:
+        configure_connected_providers(client)
+        preview = AIContextPreviewResponse.model_validate_json(
+            client.post(
+                "/api/ai/context-preview",
+                json={"actionId": "pr.generate_summary", "input": {}},
+            ).content
+        )
+        queued = client.post(
+            "/api/jobs",
+            json={
+                "actionId": "pr.generate_summary",
+                "input": {
+                    "aiEnabled": True,
+                    "aiContextDigest": preview.context_digest,
+                },
+            },
+        )
+        job = wait_for_job(client, JobResponse.model_validate_json(queued.content).id)
+        assert job.summary is not None
+        summary = AnalysisSummary.model_validate(job.summary)
+        enriched = summary.artifacts[-1]
+        downloaded = client.get(f"/api/artifacts/{enriched.id}/download")
+
+    # Then: the AI contribution is in a separate, identified artifact.
+    assert job.status == "succeeded"
+    assert len(summary.artifacts) == 2
+    assert enriched.provenance.endswith("@ai")
+    assert "## AI-assisted assessment" in downloaded.text
+    assert "Provider: `openai`" in downloaded.text
+    assert "Model: `primary-model`" in downloaded.text
+    assert "Cover the negative branch" in downloaded.text
+
+
 def test_daily_attempt_limit_preserves_deterministic_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -6,7 +6,10 @@ from typing import Final
 from review_studio.handlers.change import CHANGE_HANDLERS
 from review_studio.handlers.common import complete_action
 from review_studio.handlers.complexity import COMPLEXITY_HANDLERS
-from review_studio.handlers.context import collect_repository_evidence
+from review_studio.handlers.context import (
+    collect_repository_evidence,
+    scope_evidence_to_changed_files,
+)
 from review_studio.handlers.maintainability import MAINTAINABILITY_HANDLERS
 from review_studio.handlers.models import (
     ActionHandler,
@@ -46,6 +49,16 @@ FULL_REVIEW_ACTIONS: Final[tuple[str, ...]] = (
     "security.review",
     "release.evaluate_readiness",
 )
+CHANGED_SCOPE_ACTIONS: Final[frozenset[str]] = frozenset(
+    {
+        "complexity.scan",
+        "deadcode.scan",
+        "docs.scan_missing",
+        "security.review",
+        "security.scan_secrets",
+        "type.scan",
+    }
+)
 
 
 def _execute_full_review(request: ActionRequest) -> HandlerOutcome:
@@ -64,6 +77,11 @@ def _execute_full_review(request: ActionRequest) -> HandlerOutcome:
     failed = 0
     for action_id in FULL_REVIEW_ACTIONS:
         handler = ACTION_HANDLERS[action_id]
+        handler_evidence = (
+            scope_evidence_to_changed_files(evidence)
+            if action_id in CHANGED_SCOPE_ACTIONS
+            else evidence
+        )
         outcome = handler(
             ActionRequest(
                 action_id=action_id,
@@ -72,7 +90,7 @@ def _execute_full_review(request: ActionRequest) -> HandlerOutcome:
                 artifact_root=request.artifact_root,
                 provider=None,
                 job_id=request.job_id,
-                evidence=evidence,
+                evidence=handler_evidence,
             )
         )
         match outcome:

@@ -466,7 +466,7 @@ kbd {
   font-weight: 600;
   gap: var(--space-4);
   justify-content: center;
-  min-block-size: 38px;
+  min-block-size: 44px;
   padding-inline: var(--space-6);
   transition: background var(--duration-instant) var(--ease-out), border-color var(--duration-instant) var(--ease-out), color var(--duration-instant) var(--ease-out), transform var(--duration-instant) var(--ease-out);
 }
@@ -514,7 +514,7 @@ kbd {
 }
 
 .icon-button {
-  inline-size: 38px;
+  inline-size: 44px;
   padding: 0;
 }
 
@@ -533,6 +533,7 @@ kbd {
 }
 
 .text-button--back {
+  min-block-size: 44px;
   justify-self: start;
   margin-block-end: var(--space-4);
 }
@@ -1342,6 +1343,88 @@ dd svg {
   max-inline-size: 72ch;
 }
 
+.change-topology {
+  border-block-start: 1px solid var(--line);
+  margin-block-start: var(--space-7);
+  padding-block-start: var(--space-7);
+}
+
+.change-topology__heading {
+  align-items: baseline;
+  display: flex;
+  gap: var(--space-5);
+  justify-content: space-between;
+}
+
+.change-topology__heading h3 {
+  margin-block-start: var(--space-2);
+}
+
+.change-topology__description {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  margin-block: var(--space-4);
+}
+
+.change-topology__canvas {
+  background: var(--surface-inset);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+  overflow: hidden;
+}
+
+.change-topology__canvas svg {
+  display: block;
+  height: auto;
+  max-inline-size: 100%;
+  min-block-size: 220px;
+  width: 100%;
+}
+
+.change-topology__axis {
+  fill: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+}
+
+.change-topology__edge {
+  stroke: var(--focus);
+  stroke-opacity: 0.4;
+}
+
+.change-topology__node circle {
+  stroke-width: 2;
+}
+
+.change-topology__node--directory circle {
+  fill: var(--focus);
+  stroke: var(--focus);
+}
+
+.change-topology__node--file circle {
+  fill: var(--surface);
+  stroke: var(--focus);
+}
+
+.change-topology__node text:not(.change-topology__label) {
+  fill: var(--surface);
+  font-family: var(--font-mono);
+  font-size: 7px;
+  font-weight: 700;
+}
+
+.change-topology__node--file text:not(.change-topology__label) {
+  fill: var(--focus);
+}
+
+.change-topology__label {
+  fill: var(--ink-soft);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
 .result-metrics {
   display: grid;
   gap: var(--space-3);
@@ -1455,6 +1538,42 @@ dd svg {
   gap: var(--space-5);
   margin-block-end: var(--space-7);
   padding: var(--space-6);
+}
+
+.error-banner--policy {
+  align-items: flex-start;
+  color: var(--warning);
+}
+
+.error-banner__content {
+  display: grid;
+  flex: 1;
+  gap: var(--space-4);
+  min-inline-size: 0;
+}
+
+.error-banner__content > span {
+  color: var(--body);
+}
+
+.error-banner__recovery {
+  background: var(--surface-inset);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-xs);
+  color: var(--body);
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-5);
+}
+
+.error-banner__recovery code {
+  background: var(--code-bg);
+  border-radius: var(--radius-xs);
+  color: var(--code-fg);
+  display: block;
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+  padding: var(--space-4);
 }
 
 .error-banner > svg {
@@ -1749,6 +1868,16 @@ dd svg {
   .job-detail__header {
     align-items: flex-start;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .action-detail__heading > .button {
+    inline-size: 100%;
+  }
+
+  .error-banner {
+    align-items: flex-start;
+    flex-direction: column;
   }
 
   .glossary-row {

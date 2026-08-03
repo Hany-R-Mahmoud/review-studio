@@ -81,6 +81,13 @@ LOCAL_DIFF_CONTRACT: Final[ActionContract] = ActionContract(
         "Revision-bound risk findings and changed-file evidence",
     ),
 )
+VISUAL_CONTRACT: Final[ActionContract] = ActionContract(
+    ("A selected Git workspace with a readable diff",),
+    (
+        "Rendered changed-file topology graph",
+        "Per-file change weights and explicit directory-membership links",
+    ),
+)
 REVIEW_FILE_CONTRACT: Final[ActionContract] = ActionContract(
     ("A selected local Git workspace",),
     (
@@ -92,16 +99,26 @@ REPORT_EXPORT_CONTRACT: Final[ActionContract] = ActionContract(
     ("A selected Git workspace with a readable diff",),
     ("Revision-bound normalized report evidence", "JSON, Markdown, and HTML downloads"),
 )
+SUMMARY_CONTRACT: Final[ActionContract] = ActionContract(
+    ("A selected Git workspace with a readable diff",),
+    (
+        "Deterministic Markdown summary bound to the current revision",
+        "Downloadable Markdown artifact",
+        "Optional AI-enriched Markdown artifact when explicitly enabled",
+    ),
+)
+
+
+ACTION_CONTRACTS: Final[dict[str, ActionContract]] = {
+    "pr.analyze_local": LOCAL_DIFF_CONTRACT,
+    "pr.build_visuals": VISUAL_CONTRACT,
+    "pr.analyze_github": GITHUB_READ_CONTRACT,
+    "pr.create_review_file": REVIEW_FILE_CONTRACT,
+    "pr.generate_summary": SUMMARY_CONTRACT,
+    "pr.export_report": REPORT_EXPORT_CONTRACT,
+}
 
 
 def action_contract(action_id: str, module_id: str) -> ActionContract:
     """Resolve one visible action contract without changing execution policy."""
-    if action_id == "pr.analyze_local":
-        return LOCAL_DIFF_CONTRACT
-    if action_id == "pr.analyze_github":
-        return GITHUB_READ_CONTRACT
-    if action_id == "pr.create_review_file":
-        return REVIEW_FILE_CONTRACT
-    if action_id == "pr.export_report":
-        return REPORT_EXPORT_CONTRACT
-    return MODULE_CONTRACTS[module_id]
+    return ACTION_CONTRACTS.get(action_id, MODULE_CONTRACTS[module_id])

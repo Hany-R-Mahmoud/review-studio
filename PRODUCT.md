@@ -13,8 +13,11 @@ Open one local repository, understand its current Git state, run bounded review 
 - Every action reports a real capability state: `ready`, `missing_prereq`, or `unconfigured_live`.
 - Demo or unavailable work never masquerades as a successful live analysis.
 - `workspace.inspect` and `workspace.git_status` are real local actions.
+- `pr.analyze_github` is an opt-in, read-only adapter for PR metadata and a bounded remote patch; it never posts, approves, or changes GitHub state.
 - Jobs expose persisted state and ordered server-sent events.
 - Repository commands use argument arrays with no shell interpolation.
+- Repository policy is optional, bounded TOML at `.review-studio/config.toml`; invalid policy fails closed to built-in defaults.
+- Repeated local reviews keep revision-stable finding threads and reopen stale statuses when the worktree changes.
 - External writes require explicit configuration and confirmation; telemetry is off by default.
 
 ## Distribution boundary

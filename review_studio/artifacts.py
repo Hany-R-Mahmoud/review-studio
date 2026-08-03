@@ -63,6 +63,9 @@ def write_artifact(  # noqa: PLR0913
 
 def render_review_markdown(review: ReviewSessionResponse) -> str:
     """Render an editable evidence-linked review file."""
+    active = [
+        finding for finding in review.findings if finding.status not in {"dismissed", "resolved"}
+    ]
     lines = [
         "# Review Studio code review",
         "",
@@ -74,11 +77,11 @@ def render_review_markdown(review: ReviewSessionResponse) -> str:
         "",
         str(review.summary.get("overview", "No summary was produced.")),
         "",
+        "- Completeness: " + str(review.summary.get("completeness", "unknown")),
+        "- Open findings: " + str(len(active)),
+        "",
         "## Findings",
         "",
-    ]
-    active = [
-        finding for finding in review.findings if finding.status not in {"dismissed", "resolved"}
     ]
     if not active:
         lines.append("No open findings. This is not proof that the change is risk-free.")
@@ -98,6 +101,7 @@ def render_review_markdown(review: ReviewSessionResponse) -> str:
                 f"- Evidence: `{location}`",
                 f"- Confidence: {payload.get('confidence', 'unknown')}",
                 f"- Verification: {payload.get('verificationState', 'unverified')}",
+                f"- Rule: `{payload.get('ruleId', 'unspecified')}`",
                 f"- Impact: {payload.get('impact', 'Review the linked evidence.')}",
                 "",
                 str(payload.get("explanation", "")),
@@ -106,6 +110,12 @@ def render_review_markdown(review: ReviewSessionResponse) -> str:
                 "",
             ]
         )
+        validation_hint = payload.get("validationHint")
+        code_evidence = payload.get("codeSnippet") or payload.get("hunk")
+        if validation_hint:
+            lines.extend([f"Validation: {validation_hint}", ""])
+        if code_evidence:
+            lines.extend(["Code evidence:", "", "```text", str(code_evidence), "```", ""])
     lines.extend(
         [
             "## Known unknowns",
@@ -118,6 +128,21 @@ def render_review_markdown(review: ReviewSessionResponse) -> str:
             f"Generated locally by Review Studio from job `{review.job_id}`.",
         ]
     )
+    provenance = review.summary.get("provenance")
+    if isinstance(provenance, dict) and provenance.get("aiProvider"):
+        lines.extend(
+            [
+                "",
+                "## AI execution",
+                "",
+                f"Provider: `{provenance['aiProvider']}`",
+                f"Model: `{provenance.get('aiModel', 'unknown')}`",
+                (
+                    "AI-assisted findings remain unverified until deterministic evidence "
+                    "supports them."
+                ),
+            ]
+        )
     return "\n".join(lines).rstrip() + "\n"
 
 

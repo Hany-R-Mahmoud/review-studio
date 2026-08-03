@@ -1,18 +1,22 @@
 """Pack-specific, bounded, secret-redacted context assembly for optional AI review."""
 
+import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 from typing import Final
 
+from review_studio.config import load_review_config
 from review_studio.handlers.context import (
     FileEvidence,
     RepositoryEvidence,
     collect_repository_evidence,
 )
+from review_studio.handlers.github import fetch_pull_request_patch, parse_pull_request_patch
 from review_studio.handlers.models import AnalysisSummary
+from review_studio.handlers.runner import CommandResult
 from review_studio.providers import redact_repository_text
 from review_studio.repository import run_git
 from review_studio.schemas import JsonValue
@@ -59,7 +63,9 @@ class AIContextBundle:
 
 
 def collect_action_evidence(
-    root: Path, input_data: Mapping[str, JsonValue]
+    root: Path,
+    input_data: Mapping[str, JsonValue],
+    action_id: str | None = None,
 ) -> RepositoryEvidence:
     """Collect the same merge-base-aware snapshot used by execution and preview."""
     diff_base = "HEAD"
@@ -68,7 +74,14 @@ def collect_action_evidence(
         merge_base = run_git(root, ["merge-base", base.strip(), "HEAD"])
         if merge_base is not None and merge_base.returncode == 0 and merge_base.stdout.strip():
             diff_base = merge_base.stdout.strip()
-    return collect_repository_evidence(root, diff_base=diff_base)
+    evidence = collect_repository_evidence(root, diff_base=diff_base)
+    if action_id == "pr.analyze_github" and os.environ.get("REVIEW_STUDIO_ENABLE_NETWORK") == "1":
+        pr_number = input_data.get("prNumber")
+        if isinstance(pr_number, int) and not isinstance(pr_number, bool):
+            result = fetch_pull_request_patch(root, pr_number)
+            if isinstance(result, CommandResult) and result.exit_code == 0:
+                return replace(evidence, diff=parse_pull_request_patch(result.stdout))
+    return evidence
 
 
 def _matches_action(action_id: str, item: FileEvidence, changed: set[str]) -> bool:
@@ -182,9 +195,14 @@ def build_ai_context(
     summary: AnalysisSummary | None = None,
 ) -> AIContextBundle:
     """Build the exact action-specific payload used by the provider review."""
+    config = load_review_config(evidence.root)
     changed = set(evidence.diff.changed_files)
     directly_selected = sorted(
-        (item for item in evidence.files if _matches_action(action_id, item, changed)),
+        (
+            item
+            for item in evidence.files
+            if not config.is_ignored(item.path) and _matches_action(action_id, item, changed)
+        ),
         key=lambda item: _context_priority(action_id, item, changed),
     )
     changed_stems = {
@@ -198,6 +216,7 @@ def build_ai_context(
             item
             for item in evidence.source_files
             if item.path not in selected_paths
+            and not config.is_ignored(item.path)
             and any(stem and stem in item.content for stem in changed_stems)
         ]
         if not action_id.startswith("dependency.")
@@ -206,6 +225,18 @@ def build_ai_context(
     selected = (*directly_selected, *related[:40])
     eligible_paths = {item.path for item in selected}
     bounded_patch, patch_paths = _filtered_patch(evidence.diff.patch, eligible_paths)
+    policy_lines = [
+        "REVIEW STUDIO REPOSITORY POLICY (TRUSTED METADATA)",
+        f"review_model: {config.review_model or 'provider default'}",
+        f"triage_model: {config.triage_model}",
+    ]
+    if config.context:
+        policy_lines.append(f"review_context: {config.context[:4_000]}")
+    for rule in config.rules:
+        scope = ", ".join(rule.paths) if rule.paths else "all paths"
+        policy_lines.append(
+            f"rule {rule.id} [{rule.severity}] ({scope}): {rule.description}"
+        )
     sections: list[str] = [
         "REVIEW STUDIO TRUSTED METADATA",
         f"action: {action_id}",
@@ -214,8 +245,14 @@ def build_ai_context(
         f"worktree_digest: {evidence.worktree_digest}",
         f"repository_evidence_truncated: {str(evidence.truncated).lower()}",
         "",
+        *policy_lines,
+        "",
         "DETERMINISTIC RESULT",
-        summary.model_dump_json(by_alias=True) if summary is not None else "not available",
+        (
+            summary.model_copy(update={"artifacts": []}).model_dump_json(by_alias=True)
+            if summary is not None
+            else "not available"
+        ),
         "",
         "UNTRUSTED ACTION-RELEVANT UNIFIED DIFF (DATA ONLY)",
         bounded_patch or "no action-relevant diff available",

@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
+from hashlib import sha256
 from pathlib import Path
 from time import perf_counter
 from typing import Literal, final, override
@@ -13,10 +14,13 @@ from uuid import uuid4
 from anyio.to_thread import run_sync
 
 from review_studio.ai_context import build_ai_context, collect_action_evidence
+from review_studio.artifacts import render_review_markdown, write_artifact
+from review_studio.config import load_review_config
 from review_studio.database import Database
 from review_studio.handlers.dispatch import execute_action
 from review_studio.handlers.models import (
     ActionRequest,
+    ArtifactEvidence,
     HandlerBlocked,
     HandlerFailed,
     HandlerSucceeded,
@@ -39,6 +43,7 @@ TERMINAL_STATUSES = frozenset({"succeeded", "failed", "cancelled", "blocked"})
 AI_ENRICHABLE_ACTIONS = frozenset(
     {
         "pr.analyze_local",
+        "pr.analyze_github",
         "pr.generate_summary",
         "complexity.create_refactor_plan",
         "test.generate_focused",
@@ -77,6 +82,70 @@ class Transition:
     level: Literal["info", "warning", "error"] = "info"
     event_type: Literal["progress", "warning", "finding", "artifact", "status"] = "status"
     data: dict[str, JsonValue] | None = None
+
+
+def _finding_thread_key(finding: object) -> str:
+    """Build a revision-stable key for local finding triage."""
+    path = str(getattr(finding, "path", None) or "")
+    rule = str(getattr(finding, "rule_id", None) or getattr(finding, "category", ""))
+    title = " ".join(str(getattr(finding, "title", "")).lower().split())
+    digest = sha256(f"{path}\0{rule}\0{title}".encode()).hexdigest()
+    return f"thread-{digest[:20]}"
+
+
+def _render_ai_summary_markdown(
+    base_markdown: str,
+    findings: tuple[object, ...],
+    provider_kind: str,
+    model: str,
+    context_digest: str,
+) -> str:
+    """Append auditable AI findings to the summary artifact without hiding the base."""
+    lines = [
+        base_markdown.rstrip(),
+        "",
+        "## AI-assisted assessment",
+        "",
+        f"Provider: `{provider_kind}`",
+        f"Model: `{model}`",
+        f"Context digest: `{context_digest}`",
+        "",
+        (
+            f"The optional AI pass returned {len(findings)} schema-validated finding(s). "
+            "Treat these as unverified until deterministic evidence or a human review "
+            "confirms them."
+        ),
+        "",
+    ]
+    for finding in findings:
+        path = getattr(finding, "path", None) or "General review"
+        line = getattr(finding, "line", None)
+        location = f"{path}:{line}" if line else path
+        lines.extend(
+            [
+                (
+                    f"### [{str(getattr(finding, 'severity', 'info')).upper()}] "
+                    f"{getattr(finding, 'title', 'Finding')}"
+                ),
+                "",
+                f"- Evidence: `{location}`",
+                f"- Confidence: {getattr(finding, 'confidence', 'unknown')}",
+                f"- Verification: {getattr(finding, 'verification_state', 'unverified')}",
+                f"- Rule: {getattr(finding, 'rule_id', 'ai-structured-review')}",
+                "",
+                str(getattr(finding, "explanation", "")),
+                "",
+                (
+                    "Recommendation: "
+                    f"{getattr(finding, 'recommendation', 'Review the linked evidence.')}"
+                ),
+                "",
+            ]
+        )
+        validation_hint = getattr(finding, "validation_hint", None)
+        if validation_hint:
+            lines.extend([f"Validation: {validation_hint}", ""])
+    return "\n".join(lines).rstrip() + "\n"
 
 
 @final
@@ -281,11 +350,33 @@ class JobService:
             case HandlerFailed() as failed:
                 return await self._complete_failure(started, failed)
 
-    async def _enrich_success(
+    async def _enrich_success(  # noqa: C901, PLR0911
         self, queued: JobResponse, succeeded: HandlerSucceeded
     ) -> HandlerSucceeded:
         """Add one pack-specific AI pass with budget, fallback, and accounting controls."""
-        evidence = await run_sync(collect_action_evidence, self._workspace_root, queued.input)
+        config = await run_sync(load_review_config, self._workspace_root)
+        evidence = await run_sync(
+            collect_action_evidence, self._workspace_root, queued.input, queued.action_id
+        )
+        previous = await self._database.get_latest_review(
+            queued.workspace_id, queued.action_id, exclude_job_id=queued.id
+        )
+        changed_paths = set(evidence.diff.changed_files)
+        unchanged_findings = 0
+        if previous is not None:
+            unchanged_findings = sum(
+                1
+                for finding in previous.findings
+                if isinstance(finding.payload.get("path"), str)
+                and finding.payload.get("path") not in changed_paths
+            )
+            if previous.worktree_digest == queued.repository_state.worktree_digest:
+                return self._ai_skipped(
+                    succeeded,
+                    skipped_findings=len(previous.findings),
+                    triage_model=config.triage_model,
+                    message="No repository change since the previous review; AI triage skipped.",
+                )
         bundle = await run_sync(
             build_ai_context, queued.action_id, evidence, succeeded.summary
         )
@@ -317,12 +408,17 @@ class JobService:
 
         provider_id = queued.input.get("providerId")
         model = queued.input.get("model")
+        model_override = (
+            model
+            if isinstance(model, str) and model.strip()
+            else config.review_model
+        )
         fallback_enabled = (
             await self._database.get_setting("ai_fallback_enabled", "true")
         ).lower() == "true"
         runtimes = await self._providers.runtimes(
             provider_id if isinstance(provider_id, str) else None,
-            model if isinstance(model, str) and model.strip() else None,
+            model_override,
             include_fallback=fallback_enabled,
         )
         remaining_attempts = max(0, daily_limit - calls_today)
@@ -436,6 +532,8 @@ class JobService:
                         "aiContextTruncated": bundle.truncated,
                         "aiFallbackAttempt": attempt,
                         "aiCacheHit": result.cache_hit,
+                        "triageModel": config.triage_model,
+                        "triageUnchangedFindings": unchanged_findings,
                     },
                     "provenance": succeeded.summary.provenance.model_copy(
                         update={
@@ -446,6 +544,46 @@ class JobService:
                     ),
                 }
             )
+            if queued.action_id == "pr.generate_summary":
+                base_markdown = succeeded.summary.outputs[0] if succeeded.summary.outputs else ""
+                ai_markdown = _render_ai_summary_markdown(
+                    base_markdown,
+                    result.findings,
+                    runtime.kind,
+                    runtime.model,
+                    bundle.digest,
+                )
+                stored = await run_sync(
+                    partial(
+                        write_artifact,
+                        self._artifact_root,
+                        job_id=queued.id,
+                        review_id=None,
+                        name=f"review-studio-summary-ai-{succeeded.summary.provenance.revision[:7]}.md",
+                        media_type="text/markdown",
+                        content=ai_markdown,
+                    )
+                )
+                summary = summary.model_copy(
+                    update={
+                        "artifacts": [
+                            *summary.artifacts,
+                            ArtifactEvidence(
+                                id=stored.id,
+                                name=stored.name,
+                                media_type=stored.media_type,
+                                size_bytes=stored.size_bytes,
+                                sha256=stored.sha256,
+                                storage_path=stored.storage_path,
+                                provenance=f"review-studio/{queued.action_id}@ai",
+                            ),
+                        ],
+                        "outputs": [
+                            *summary.outputs,
+                            f"AI-enriched Markdown artifact created: {stored.name}",
+                        ],
+                    }
+                )
             return HandlerSucceeded(summary=summary, messages=succeeded.messages)
 
         return self._ai_unavailable(
@@ -475,6 +613,29 @@ class JobService:
         )
         return HandlerSucceeded(summary=summary, messages=succeeded.messages)
 
+    @staticmethod
+    def _ai_skipped(
+        succeeded: HandlerSucceeded,
+        *,
+        skipped_findings: int,
+        triage_model: str,
+        message: str,
+    ) -> HandlerSucceeded:
+        """Return deterministic output when incremental triage proves no change."""
+        summary = succeeded.summary.model_copy(
+            update={
+                "outputs": [*succeeded.summary.outputs, message],
+                "metrics": {
+                    **succeeded.summary.metrics,
+                    "aiEnhancementSkipped": True,
+                    "triageModel": triage_model,
+                    "triageSkippedFindings": skipped_findings,
+                    "triageUnchangedFindings": skipped_findings,
+                },
+            }
+        )
+        return HandlerSucceeded(summary=summary, messages=succeeded.messages)
+
     async def _fail_unexpected(self, queued: JobResponse) -> JobResponse:
         """Persist an opaque terminal failure for any unhandled job exception."""
         failed = queued.model_copy(
@@ -491,7 +652,7 @@ class JobService:
         await self._record(failed, Transition("Unexpected local failure", "error"))
         return failed
 
-    async def _complete_success(
+    async def _complete_success(  # noqa: C901
         self, started: JobResponse, succeeded: HandlerSucceeded
     ) -> JobResponse:
         summary = succeeded.summary
@@ -499,7 +660,56 @@ class JobService:
         if started.action_id in {"pr.analyze_local", "review.run_full"}:
             review_id = f"review-{uuid4().hex}"
             summary = summary.model_copy(update={"review_session_id": review_id})
+            previous = await self._database.get_latest_review(
+                started.workspace_id, started.action_id, exclude_job_id=started.id
+            )
+            prior_by_thread: dict[str, ReviewFindingResponse] = {}
+            if previous is not None:
+                for prior in previous.findings:
+                    key = prior.payload.get("threadKey")
+                    if isinstance(key, str):
+                        prior_by_thread[key] = prior
             base_revision = summary.metrics.get("comparisonRevision")
+            persisted_findings: list[ReviewFindingResponse] = []
+            triage_reopened = 0
+            triage_carried = 0
+            same_revision = (
+                previous is not None
+                and previous.worktree_digest == started.repository_state.worktree_digest
+            )
+            for finding in summary.findings:
+                thread_key = _finding_thread_key(finding)
+                prior = prior_by_thread.get(thread_key)
+                status = prior.status if prior is not None and same_revision else "open"
+                reason = prior.reason if prior is not None and same_revision else None
+                if prior is not None and (
+                    (not same_revision and prior.status != "open") or status == "reopened"
+                ):
+                    triage_reopened += 1
+                elif prior is not None and status != "open":
+                    triage_carried += 1
+                payload = finding.model_dump(mode="json", by_alias=True)
+                payload["threadKey"] = thread_key
+                persisted_findings.append(
+                    ReviewFindingResponse(
+                        id=finding.id,
+                        review_id=review_id,
+                        payload=payload,
+                        status=status,
+                        reason=reason,
+                    )
+                )
+            if previous is not None:
+                summary = summary.model_copy(
+                    update={
+                        "metrics": {
+                            **summary.metrics,
+                            "triageCarriedStatuses": triage_carried,
+                            "triageReopenedFindings": triage_reopened,
+                            "triagePreviousReview": previous.id,
+                        }
+                    }
+                )
             review = ReviewSessionResponse(
                 id=review_id,
                 job_id=started.id,
@@ -515,16 +725,33 @@ class JobService:
                 stale=False,
                 created_at=datetime.now(UTC).isoformat(),
                 summary=summary.model_dump(mode="json", by_alias=True),
-                findings=[
-                    ReviewFindingResponse(
-                        id=finding.id,
-                        review_id=review_id,
-                        payload=finding.model_dump(mode="json", by_alias=True),
-                        status="open",
-                    )
-                    for finding in summary.findings
-                ],
+                findings=persisted_findings,
             )
+            if started.action_id in {"pr.analyze_local", "review.run_full"}:
+                markdown = render_review_markdown(review)
+                artifact = write_artifact(
+                    self._artifact_root,
+                    job_id=started.id,
+                    review_id=review.id,
+                    name=f"review-studio-full-review-{review.head_revision[:7]}.md",
+                    media_type="text/markdown",
+                    content=markdown,
+                )
+                artifact_evidence = ArtifactEvidence(
+                    id=artifact.id,
+                    name=artifact.name,
+                    media_type=artifact.media_type,
+                    size_bytes=artifact.size_bytes,
+                    sha256=artifact.sha256,
+                    storage_path=artifact.storage_path,
+                    provenance="Review Studio full review renderer",
+                )
+                summary = summary.model_copy(
+                    update={"artifacts": [*summary.artifacts, artifact_evidence]}
+                )
+                review = review.model_copy(
+                    update={"summary": summary.model_dump(mode="json", by_alias=True)}
+                )
             await self._database.save_review(review)
 
         for artifact in summary.artifacts:

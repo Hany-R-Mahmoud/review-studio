@@ -3,10 +3,15 @@ import { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { analysisSummarySchema } from '../api/schemas';
 import { StatusBadge } from '../design-system/StatusBadge';
+import { ChangeTopologyGraph } from './ChangeTopologyGraph';
 import type { Job, JobEvent, PersistedReview } from '../types';
+
+const NETWORK_ENABLE_COMMAND =
+  'REVIEW_STUDIO_ENABLE_NETWORK=1 review-studio --workspace /path/to/repository';
 
 interface JobDetailProps {
   job: Job | null;
+  backLabel: string;
   onBack: () => void;
   onCancel: () => void;
   onRetry: () => void;
@@ -16,7 +21,17 @@ function downloadHref(mediaType: string, contents: string) {
   return `data:${mediaType};charset=utf-8,${encodeURIComponent(contents)}`;
 }
 
-export function JobDetail({ job, onBack, onCancel, onRetry }: JobDetailProps) {
+function NetworkPolicyRecovery() {
+  return (
+    <div className="error-banner__recovery">
+      <strong>Enable the read-only GitHub adapter</strong>
+      <code>{NETWORK_ENABLE_COMMAND}</code>
+      <span>Then confirm GitHub CLI access with <code>gh auth status</code> and retry.</span>
+    </div>
+  );
+}
+
+export function JobDetail({ job, backLabel, onBack, onCancel, onRetry }: JobDetailProps) {
   const [events, setEvents] = useState<JobEvent[]>([]);
   const [review, setReview] = useState<PersistedReview | null>(null);
   const [artifactMessage, setArtifactMessage] = useState<string | null>(null);
@@ -73,7 +88,7 @@ export function JobDetail({ job, onBack, onCancel, onRetry }: JobDetailProps) {
     return (
       <section className="empty-state empty-state--panel">
         <h1>Job not found</h1>
-        <button className="button" onClick={onBack}>Back to overview</button>
+        <button className="button" onClick={onBack}>Back to {backLabel}</button>
       </section>
     );
   }
@@ -81,7 +96,7 @@ export function JobDetail({ job, onBack, onCancel, onRetry }: JobDetailProps) {
   return (
     <div className="job-detail">
       <button className="text-button text-button--back" onClick={onBack}>
-        <ArrowLeft aria-hidden="true" /> Back to overview
+        <ArrowLeft aria-hidden="true" /> Back to {backLabel}
       </button>
       <header className="job-detail__header">
         <div>
@@ -107,9 +122,12 @@ export function JobDetail({ job, onBack, onCancel, onRetry }: JobDetailProps) {
       </dl>
 
       {job.errorMessage && (
-        <section className="error-banner" role="alert">
+        <section className={`error-banner${job.errorCode === 'NETWORK_DISABLED' ? ' error-banner--policy' : ''}`} role="alert">
           <strong>{job.errorCode ?? 'Job blocked'}</strong>
-          <span>{job.errorMessage}</span>
+          <div className="error-banner__content">
+            <span>{job.errorMessage}</span>
+            {job.errorCode === 'NETWORK_DISABLED' && <NetworkPolicyRecovery />}
+          </div>
         </section>
       )}
 
@@ -123,6 +141,9 @@ export function JobDetail({ job, onBack, onCancel, onRetry }: JobDetailProps) {
             <span className="mono">{analysis.completeness}</span>
           </div>
           <p className="result-overview">{analysis.overview}</p>
+          {analysis.visualizations.map((visualization) => (
+            <ChangeTopologyGraph key={visualization.id} visualization={visualization} />
+          ))}
           {review?.stale && <div className="error-banner" role="alert"><strong>Stale review</strong><span>The worktree changed after this evidence snapshot.</span></div>}
           <dl className="result-metrics">
             {Object.entries(analysis.metrics).map(([label, value]) => (

@@ -1,17 +1,23 @@
 """Bounded repository evidence collection for live handlers."""
 
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final, Protocol
 
 from pydantic import TypeAdapter, ValidationError
 
-from review_studio.repository import GitSnapshot, inspect_git, run_git, worktree_fingerprint
+from review_studio.repository import (
+    GENERATED_DIRECTORIES,
+    GitSnapshot,
+    inspect_git,
+    run_git,
+    worktree_fingerprint,
+)
 from review_studio.schemas import JsonValue
 
 IGNORED_DIRECTORIES: Final[frozenset[str]] = frozenset(
-    {".git", ".venv", "node_modules", "dist", "build", "__pycache__"}
+    GENERATED_DIRECTORIES
 )
 TEXT_SUFFIXES: Final[frozenset[str]] = frozenset(
     {
@@ -69,6 +75,7 @@ class DiffEvidence:
     deletions: int
     patch: str
     changed_lines: tuple[tuple[str, tuple[int, ...]], ...]
+    file_stats: tuple[tuple[str, int, int], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,16 +243,18 @@ def _read_diff(  # noqa: C901, PLR0912, PLR0915 - one bounded normalization tran
     additions = 0
     deletions = 0
     paths: list[str] = []
+    file_stats: dict[str, list[int]] = {}
     for line in result.stdout.splitlines():
         parts = line.split("\t", maxsplit=2)
         if len(parts) != NUMSTAT_FIELD_COUNT:
             continue
         added, removed, changed_path = parts
         paths.append(changed_path)
-        if added.isdigit():
-            additions += int(added)
-        if removed.isdigit():
-            deletions += int(removed)
+        added_count = int(added) if added.isdigit() else 0
+        removed_count = int(removed) if removed.isdigit() else 0
+        additions += added_count
+        deletions += removed_count
+        file_stats[changed_path] = [added_count, removed_count]
     names_result = run_git(root, ["diff", "--name-only", diff_base])
     diff_names = names_result.stdout.splitlines() if names_result is not None else []
     changed_files = tuple(dict.fromkeys((*diff_names, *paths, *snapshot.changed_files)))
@@ -261,6 +270,7 @@ def _read_diff(  # noqa: C901, PLR0912, PLR0915 - one bounded normalization tran
         except (OSError, UnicodeDecodeError):
             continue
         added_lines = content.splitlines()
+        file_stats[relative] = [len(added_lines), 0]
         additions += len(added_lines)
         header = (
             f"\ndiff --git a/{relative} b/{relative}\nnew file mode 100644\n"
@@ -295,6 +305,9 @@ def _read_diff(  # noqa: C901, PLR0912, PLR0915 - one bounded normalization tran
         patch=patch,
         changed_lines=tuple(
             (path, tuple(lines)) for path, lines in sorted(changed_line_map.items())
+        ),
+        file_stats=tuple(
+            (path, counts[0], counts[1]) for path, counts in sorted(file_stats.items())
         ),
     )
 
@@ -334,3 +347,11 @@ class EvidenceRequest(Protocol):
 def evidence_for(request: EvidenceRequest) -> RepositoryEvidence:
     """Reuse a canonical review snapshot when the orchestrator supplies one."""
     return request.evidence or collect_repository_evidence(request.workspace_root)
+
+
+def scope_evidence_to_changed_files(evidence: RepositoryEvidence) -> RepositoryEvidence:
+    """Limit source-oriented analysis to changed files while retaining Git facts."""
+    changed = set(evidence.diff.changed_files)
+    if not changed:
+        return evidence
+    return replace(evidence, files=tuple(item for item in evidence.files if item.path in changed))

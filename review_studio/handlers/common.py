@@ -1,5 +1,6 @@
 """Common result and evidence helpers for live handlers."""
 
+import re
 from hashlib import sha256
 from typing import Final
 
@@ -15,6 +16,12 @@ from review_studio.handlers.models import (
 )
 
 MAX_FINDINGS: Final[int] = 100
+
+
+def _default_rule_id(category: str, title: str) -> str:
+    """Give every deterministic finding a stable, readable rule identifier."""
+    slug = re.sub(r"[^a-z0-9]+", "-", f"{category}-{title}".lower()).strip("-")
+    return slug or "review-studio/unnamed"
 
 
 def finding_id(action_id: str, path: str, title: str) -> str:
@@ -45,8 +52,9 @@ def make_finding(
             "verificationState": details.verification_state,
             "impact": details.impact,
             "recommendation": details.recommendation,
+            "validationHint": details.validation_hint,
             "tool": details.tool,
-            "ruleId": details.rule_id,
+            "ruleId": details.rule_id or _default_rule_id(details.category, details.title),
             "status": "open",
         }
     )
@@ -66,6 +74,7 @@ def complete_action(
         findings=list(details.findings[:MAX_FINDINGS]),
         outputs=list(details.outputs),
         artifacts=list(details.artifacts),
+        visualizations=list(details.visualizations),
         provenance=AnalysisProvenance(
             handler=f"review-studio/{request.action_id}@1",
             workspace=str(evidence.root),

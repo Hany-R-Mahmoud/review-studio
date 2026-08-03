@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { PACKS, actionsForPack } from './app/packCatalog';
+import { jobParentRoute } from './app/jobNavigation';
 import { normalizeRoute, routeMetadata } from './app/routeMetadata';
 import { useDashboardData } from './app/useDashboardData';
 import { HelpView } from './features/HelpView';
@@ -16,6 +17,7 @@ function currentRoute(): string {
 
 export default function App() {
   const [activeRoute, setActiveRoute] = useState(currentRoute);
+  const [jobOriginRoute, setJobOriginRoute] = useState('/overview');
   const { workspace, actions, jobs, loading, error, refreshWorkspace, runAction, cancelJob, retryJob } =
     useDashboardData();
 
@@ -41,11 +43,17 @@ export default function App() {
 
   const runAndOpen = (actionId: string, input: Record<string, unknown> = {}) => {
     void runAction(actionId, input).then((job) => {
-      if (job) navigate(`/jobs/${job.id}`);
+      if (job) {
+        setJobOriginRoute(jobParentRoute(activeRoute));
+        navigate(`/jobs/${job.id}`);
+      }
     });
   };
 
-  const selectJob = (jobId: string) => navigate(`/jobs/${jobId}`);
+  const selectJob = (jobId: string) => {
+    setJobOriginRoute(jobParentRoute(activeRoute));
+    navigate(`/jobs/${jobId}`);
+  };
 
   const renderRoute = () => {
     if (loading && !workspace) {
@@ -57,7 +65,8 @@ export default function App() {
       return (
         <JobDetail
           job={jobs.find((job) => job.id === jobId) ?? null}
-          onBack={() => navigate('/overview')}
+          backLabel={routeMetadata(jobOriginRoute).title}
+          onBack={() => navigate(jobOriginRoute)}
           onCancel={() => void cancelJob(jobId)}
           onRetry={() => void retryJob(jobId).then((next) => next && navigate(`/jobs/${next.id}`))}
         />

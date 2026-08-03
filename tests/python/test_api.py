@@ -1,4 +1,5 @@
 import re
+import sqlite3
 import subprocess
 from pathlib import Path
 
@@ -7,7 +8,15 @@ from fastapi.testclient import TestClient
 from pydantic import TypeAdapter
 from review_studio import __version__, cli
 from review_studio.api import create_app
-from review_studio.schemas import ActionResponse, JobResponse, RefreshResponse, WorkspaceResponse
+from review_studio.jobs import JobService
+from review_studio.schemas import (
+    ActionResponse,
+    JobResponse,
+    JsonValue,
+    RefreshResponse,
+    WorkspaceResponse,
+)
+from sqlalchemy.exc import OperationalError
 from starlette.websockets import WebSocketDisconnect
 from typer.testing import CliRunner
 
@@ -108,6 +117,11 @@ def test_actions_expose_live_local_handlers_truthfully(tmp_path: Path) -> None:
         "Revision-bound normalized report evidence",
         "JSON, Markdown, and HTML downloads",
     ]
+    assert actions["pr.generate_summary"].expected_outputs == [
+        "Deterministic Markdown summary bound to the current revision",
+        "Downloadable Markdown artifact",
+        "Optional AI-enriched Markdown artifact when explicitly enabled",
+    ]
     assert all(action.handler_status == "ready" for action in actions.values())
 
 
@@ -161,6 +175,40 @@ def test_queued_job_responses_omit_absent_optional_values(tmp_path: Path) -> Non
     assert created.json()["status"] == "queued"
     assert "startedAt" not in created.json()
     assert "exitCode" not in created.json()
+
+
+def test_locked_database_returns_actionable_service_unavailable_response(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Given: a local service whose SQLite write is contended by another process.
+    workspace_root = tmp_path / "repo"
+    make_git_workspace(workspace_root)
+
+    async def locked_create(
+        _self: JobService,
+        _action_id: str,
+        _input_data: dict[str, JsonValue],
+        *,
+        predecessor_id: str | None = None,
+    ) -> JobResponse:
+        _ = predecessor_id
+        statement = "INSERT INTO jobs"
+        cause = sqlite3.OperationalError("database is locked")
+        raise OperationalError(statement, {}, cause)
+
+    monkeypatch.setattr(JobService, "create", locked_create)
+    application = create_app(
+        workspace_root=workspace_root,
+        database_path=tmp_path / "review-studio.sqlite3",
+    )
+
+    # When: a job is submitted while the local database is busy.
+    with TestClient(application) as client:
+        response = client.post("/api/jobs", json={"actionId": "pr.generate_summary", "input": {}})
+
+    # Then: the client receives a safe, actionable response instead of opaque HTTP 500.
+    assert response.status_code == 503
+    assert "database is busy" in response.json()["detail"]
 
 
 def test_cli_help_exposes_only_loopback_server_options() -> None:
