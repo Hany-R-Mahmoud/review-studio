@@ -2,6 +2,12 @@
 
 Release notes for Review Studio are recorded here. The package version is maintained in `pyproject.toml`.
 
+## 0.2.1 — 2026-08-05
+
+- Added the evidence-backed PR Review & Visuals workspace with changed-file navigation, diff hunks, topology, findings, provenance, and local review drafts.
+- Added persisted review history, finding triage, optimistic draft autosave, and bounded internal dependency and coverage evidence.
+- Expanded action previews, job state, provider handling, API contracts, and automated coverage for dependable review workflows.
+
 ## 0.2.0 — 2026-08-04
 
 - Added evidence-backed review artifacts with file and line references, confidence, verification state, provenance, and known unknowns.
