@@ -8,6 +8,7 @@ import { HistoryView } from './features/HistoryView';
 import { JobDetail } from './features/JobDetail';
 import { Overview } from './features/Overview';
 import { PackView } from './features/PackView';
+import { PRReviewWorkspace } from './features/PRReviewWorkspace';
 import { SettingsView } from './features/SettingsView';
 import { AppShell } from './shell/AppShell';
 
@@ -15,10 +16,14 @@ function currentRoute(): string {
   return normalizeRoute(window.location.pathname);
 }
 
+function currentActionId(): string | null {
+  return new URLSearchParams(window.location.search).get('action');
+}
+
 export default function App() {
   const [activeRoute, setActiveRoute] = useState(currentRoute);
   const [jobOriginRoute, setJobOriginRoute] = useState('/overview');
-  const { workspace, actions, jobs, loading, error, refreshWorkspace, runAction, cancelJob, retryJob } =
+  const { workspace, actions, jobs, loading, error, refreshWorkspace, runAction, cancelJob, retryJob, hasMoreJobs, loadMoreJobs } =
     useDashboardData();
 
   useEffect(() => {
@@ -38,7 +43,13 @@ export default function App() {
 
   const navigate = (route: string) => {
     window.history.pushState({}, '', route);
-    setActiveRoute(route);
+    setActiveRoute(normalizeRoute(new URL(route, window.location.origin).pathname));
+  };
+
+  const navigateToAction = (actionId: string) => {
+    const action = actions.find((candidate) => candidate.id === actionId);
+    const pack = action ? PACKS.find((candidate) => candidate.modules.includes(action.moduleId)) : undefined;
+    if (pack) navigate(`${pack.route}?action=${encodeURIComponent(actionId)}`);
   };
 
   const runAndOpen = (actionId: string, input: Record<string, unknown> = {}) => {
@@ -75,6 +86,18 @@ export default function App() {
 
     const pack = PACKS.find((candidate) => candidate.route === activeRoute);
     if (pack) {
+      if (pack.route === '/packs/pr') {
+        return (
+          <PRReviewWorkspace
+            workspace={workspace}
+            actions={actionsForPack(actions, pack)}
+            initialActionId={currentActionId()}
+            jobs={jobs}
+            onRunAction={runAndOpen}
+            onSelectJob={selectJob}
+          />
+        );
+      }
       return (
         <PackView
           packName={pack.name}
@@ -82,6 +105,8 @@ export default function App() {
           laneName={pack.laneName}
           question={pack.question}
           actions={actionsForPack(actions, pack)}
+          initialActionId={currentActionId()}
+          defaultBaseBranch={workspace?.defaultBaseBranch}
           jobs={jobs}
           onRunAction={runAndOpen}
           onSelectJob={selectJob}
@@ -90,7 +115,7 @@ export default function App() {
     }
 
     if (activeRoute === '/history') {
-      return <HistoryView jobs={jobs} onSelectJob={selectJob} />;
+      return <HistoryView jobs={jobs} onSelectJob={selectJob} hasMore={hasMoreJobs} onLoadMore={() => void loadMoreJobs()} />;
     }
 
     if (activeRoute === '/help') {
@@ -132,7 +157,7 @@ export default function App() {
       error={error}
       onNavigate={navigate}
       onRefreshWorkspace={refreshWorkspace}
-      onRunAction={runAndOpen}
+      onNavigateToAction={navigateToAction}
       onSelectJob={selectJob}
     >
       {renderRoute()}

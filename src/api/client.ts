@@ -1,27 +1,36 @@
 import type { z } from 'zod';
 import type {
   ActionDefinition,
+  ActionPreview,
   Job,
+  JobPage,
   JobEvent,
   PersistedFinding,
   PersistedReview,
+  ReviewDraft,
+  ReviewComparison,
   ProviderConfig,
   AIContextPreview,
+  AIUsagePage,
   AIUsageRecord,
   Settings,
   Workspace,
 } from '../types';
 import {
   actionSchema,
+  actionPreviewSchema,
   aiContextPreviewSchema,
-  aiUsageSchema,
+  aiUsagePageSchema,
   artifactSchema,
   errorSchema,
   jobEventSchema,
   jobSchema,
+  jobPageSchema,
   refreshSchema,
   providerSchema,
   reviewFindingSchema,
+  reviewDraftSchema,
+  reviewComparisonSchema,
   reviewSessionSchema,
   settingsSchema,
   workspaceSchema,
@@ -70,6 +79,14 @@ export const api = {
     return parseResponse(await fetch('/api/actions'), actionSchema.array());
   },
 
+  async previewAction(actionId: string, input: Record<string, unknown> = {}): Promise<ActionPreview> {
+    return parseResponse(await fetch(`/api/actions/${encodeURIComponent(actionId)}/preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ actionId, input }),
+    }), actionPreviewSchema);
+  },
+
   async createJob(
     actionId: string,
     input: Record<string, unknown> = {},
@@ -82,8 +99,11 @@ export const api = {
     return parseResponse(response, jobSchema);
   },
 
-  async fetchJobs(): Promise<Job[]> {
-    return parseResponse(await fetch('/api/jobs'), jobSchema.array());
+  async fetchJobs(query?: string, cursor?: string): Promise<JobPage> {
+    const params = new URLSearchParams();
+    if (query?.trim()) params.set('query', query.trim());
+    if (cursor) params.set('cursor', cursor);
+    return parseResponse(await fetch(`/api/jobs${params.size ? `?${params}` : ''}`), jobPageSchema);
   },
 
   async fetchJob(id: string): Promise<Job> {
@@ -108,7 +128,7 @@ export const api = {
     }), settingsSchema);
   },
 
-  async saveProvider(id: string, input: { kind: ProviderConfig['kind']; endpoint: string; model: string; apiKey?: string; isDefault: boolean }): Promise<ProviderConfig> {
+  async saveProvider(id: string, input: { kind: ProviderConfig['kind']; endpoint: string; model: string; apiKey?: string; authMode: ProviderConfig['authMode']; isDefault: boolean }): Promise<ProviderConfig> {
     return parseResponse(await fetch(`/api/providers/${encodeURIComponent(id)}`, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
     }), providerSchema);
@@ -129,12 +149,44 @@ export const api = {
     }), aiContextPreviewSchema);
   },
 
-  async fetchAIUsage(): Promise<AIUsageRecord[]> {
-    return parseResponse(await fetch('/api/ai/usage'), aiUsageSchema.array());
+  async fetchAIUsage(cursor?: string, limit = 20): Promise<AIUsagePage> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (cursor) params.set('cursor', cursor);
+    return parseResponse(await fetch(`/api/ai/usage?${params}`), aiUsagePageSchema);
   },
 
   async fetchReview(id: string): Promise<PersistedReview> {
     return parseResponse(await fetch(`/api/reviews/${encodeURIComponent(id)}`), reviewSessionSchema);
+  },
+
+  async fetchLatestReview(actionId = 'pr.analyze_local'): Promise<PersistedReview> {
+    return parseResponse(
+      await fetch(`/api/reviews/latest?action_id=${encodeURIComponent(actionId)}`),
+      reviewSessionSchema,
+    );
+  },
+
+  async fetchReviews(actionId?: string): Promise<PersistedReview[]> {
+    const query = actionId ? `?action_id=${encodeURIComponent(actionId)}` : '';
+    return parseResponse(await fetch(`/api/reviews${query}`), reviewSessionSchema.array());
+  },
+
+  async saveReviewDraft(
+    reviewId: string,
+    draft: Omit<ReviewDraft, 'reviewId' | 'version' | 'updatedAt'> & { version: number },
+  ): Promise<ReviewDraft> {
+    return parseResponse(await fetch(`/api/reviews/${encodeURIComponent(reviewId)}/draft`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(draft),
+    }), reviewDraftSchema);
+  },
+
+  async fetchReviewComparison(reviewId: string): Promise<ReviewComparison> {
+    return parseResponse(
+      await fetch(`/api/reviews/${encodeURIComponent(reviewId)}/compare`),
+      reviewComparisonSchema,
+    );
   },
 
   async updateFinding(reviewId: string, findingId: string, status: PersistedFinding['status'], reason?: string): Promise<PersistedFinding> {

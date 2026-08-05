@@ -9,6 +9,7 @@ type JsonValue = JsonScalar | list[JsonValue] | dict[str, JsonValue]
 type HandlerAvailability = Literal["ready", "missing_prereq", "unconfigured_live"]
 type JobStatus = Literal["queued", "running", "succeeded", "failed", "cancelled", "blocked"]
 type ProviderKind = Literal["openai", "anthropic", "openai_compatible"]
+type ProviderAuthMode = Literal["api_key", "none"]
 type AIUsageStatus = Literal["succeeded", "failed", "cache_hit", "budget_blocked"]
 type ProviderStatus = Literal[
     "not_configured",
@@ -20,6 +21,12 @@ type ProviderStatus = Literal[
     "protocol_incompatible",
     "rate_limited",
 ]
+type ReviewSource = Literal["local", "github"]
+type ComparisonMode = Literal["base_branch", "staged", "unstaged", "commit_range", "github_pr"]
+type DiffLineKind = Literal["context", "added", "removed"]
+type ReviewLensState = Literal["ready", "partial", "blocked", "unavailable"]
+type DependencyLanguage = Literal["python", "javascript", "typescript"]
+type DependencyConfidence = Literal["verified", "inferred"]
 type Lane = Literal[
     "change_intelligence",
     "quality_evidence",
@@ -69,6 +76,29 @@ class WorkspaceResponse(ApiModel):
     last_opened: str
     manifests: list[str]
     handler_availability: dict[str, HandlerAvailability]
+    default_base_branch: str | None = None
+    changed_file_count: int = 0
+
+
+class ActionInputField(ApiModel):
+    """One typed input required to prepare an action."""
+
+    key: str
+    type: Literal["string", "integer", "boolean"]
+    label: str
+    required: bool = False
+    default: JsonValue | None = None
+    minimum: int | None = None
+    placeholder: str | None = None
+    help: str | None = None
+
+
+class ActionConfirmation(ApiModel):
+    """Server-enforced confirmation metadata for side-effecting commands."""
+
+    required: bool
+    kind: Literal["fixed_command"]
+    preview_endpoint: str
 
 
 class ActionResponse(ApiModel):
@@ -86,7 +116,30 @@ class ActionResponse(ApiModel):
     expected_outputs: list[str]
     handler_available: bool
     handler_status: HandlerAvailability
+    availability_reason: str | None = None
+    input_fields: list[ActionInputField] = Field(default_factory=list)
+    confirmation: ActionConfirmation | None = None
+    ai_supported: bool = False
     default_options: dict[str, JsonValue] = Field(default_factory=dict)
+
+
+class ActionPreviewRequest(ApiModel):
+    """Inputs used to build a safe fixed-command preview."""
+
+    action_id: str
+    input: dict[str, JsonValue] = Field(default_factory=dict)
+
+
+class ActionPreviewResponse(ApiModel):
+    """Exact command and evidence state shown before confirmation."""
+
+    action_id: str
+    commands: list[list[str]]
+    sources: list[str]
+    side_effects: list[str]
+    timeout_seconds: int
+    worktree_digest: str
+    confirmation_digest: str
 
 
 class JobResponse(ApiModel):
@@ -143,6 +196,7 @@ class ProviderResponse(ApiModel):
     status: ProviderStatus
     is_default: bool
     has_credential: bool
+    auth_mode: ProviderAuthMode = "api_key"
     validated_at: str | None = None
     status_message: str | None = None
 
@@ -154,6 +208,7 @@ class ProviderWriteRequest(ApiModel):
     endpoint: str
     model: str
     api_key: str | None = Field(default=None, min_length=1, max_length=8192)
+    auth_mode: ProviderAuthMode = "api_key"
     is_default: bool = False
 
 
@@ -214,6 +269,13 @@ class AIUsageResponse(ApiModel):
     error_code: str | None = None
 
 
+class AIUsagePageResponse(ApiModel):
+    """One bounded page of AI provider-attempt receipts."""
+
+    items: list[AIUsageResponse]
+    next_cursor: str | None = None
+
+
 class AIContextPreviewRequest(ApiModel):
     """Request the exact remote-data manifest without contacting a provider."""
 
@@ -250,6 +312,190 @@ class ReviewFindingResponse(ApiModel):
     reason: str | None = None
 
 
+class DiffLineResponse(ApiModel):
+    """One bounded line in a parsed diff hunk."""
+
+    kind: DiffLineKind
+    content: str
+    old_line: int | None = None
+    new_line: int | None = None
+
+
+class DiffHunkResponse(ApiModel):
+    """One reviewable unified-diff hunk."""
+
+    id: str
+    path: str
+    old_start: int
+    old_lines: int
+    new_start: int
+    new_lines: int
+    header: str
+    lines: list[DiffLineResponse] = Field(default_factory=list)
+
+
+class ChangedFileResponse(ApiModel):
+    """One changed file with bounded, structured diff evidence."""
+
+    path: str
+    status: Literal["added", "modified", "deleted", "renamed", "unknown"] = "unknown"
+    additions: int = 0
+    deletions: int = 0
+    binary: bool = False
+    truncated: bool = False
+    hunks: list[DiffHunkResponse] = Field(default_factory=list)
+
+
+class DependencyGraphNode(ApiModel):
+    """One source file in the bounded, repository-local import graph."""
+
+    id: str
+    path: str
+    language: DependencyLanguage
+    changed: bool = False
+
+
+class DependencyGraphEdge(ApiModel):
+    """One statically resolved internal import relationship."""
+
+    source: str
+    target: str
+    specifier: str
+    kind: Literal["import", "re_export", "require"]
+    language: DependencyLanguage
+    line: int | None = None
+    confidence: DependencyConfidence = "verified"
+
+
+class DependencyGraphResponse(ApiModel):
+    """Typed internal dependency evidence with explicit unresolved imports."""
+
+    schema_version: int = 1
+    nodes: list[DependencyGraphNode] = Field(default_factory=list)
+    edges: list[DependencyGraphEdge] = Field(default_factory=list)
+    unresolved_specifiers: list[str] = Field(default_factory=list)
+    unsupported_files: list[str] = Field(default_factory=list)
+    truncated: bool = False
+
+
+class CoverageLineResponse(ApiModel):
+    """One executable coverage line tied to the captured repository snapshot."""
+
+    path: str
+    line: int
+    hits: int
+    changed: bool = False
+
+
+class CoverageOverlayResponse(ApiModel):
+    """Per-line coverage evidence with explicit snapshot binding."""
+
+    schema_version: int = 1
+    report_path: str
+    revision: str
+    worktree_digest: str
+    lines: list[CoverageLineResponse] = Field(default_factory=list)
+    executable_lines: int = 0
+    covered_lines: int = 0
+    changed_lines: int = 0
+    changed_lines_covered: int = 0
+    truncated: bool = False
+
+
+class ReviewContextResponse(ApiModel):
+    """Revision and comparison facts displayed above the review workspace."""
+
+    source: ReviewSource
+    comparison_mode: ComparisonMode
+    title: str | None = None
+    pr_number: int | None = None
+    url: str | None = None
+    state: str | None = None
+    base_ref: str | None = None
+    head_ref: str | None = None
+    base_revision: str
+    head_revision: str
+    additions: int = 0
+    deletions: int = 0
+    changed_file_count: int = 0
+    truncated: bool = False
+
+
+class ReviewLensResponse(ApiModel):
+    """An evidence-backed review lens with an honest availability state."""
+
+    id: str
+    kind: str
+    title: str
+    state: ReviewLensState
+    description: str
+    data: dict[str, JsonValue] = Field(default_factory=dict)
+    provenance_sources: list[str] = Field(default_factory=list)
+    source_finding_ids: list[str] = Field(default_factory=list)
+    truncated: bool = False
+    reason: str | None = None
+
+
+class ChecklistItemResponse(ApiModel):
+    """One local review checklist item."""
+
+    id: str
+    label: str
+    checked: bool = False
+    source_finding_ids: list[str] = Field(default_factory=list)
+
+
+class CommentDraftResponse(ApiModel):
+    """Local-only comment draft anchored to revision-bound evidence."""
+
+    id: str
+    body: str
+    path: str | None = None
+    line: int | None = None
+    end_line: int | None = None
+    hunk_id: str | None = None
+    finding_id: str | None = None
+    stale: bool = False
+
+
+class ReviewDraftResponse(ApiModel):
+    """Versioned local authoring state; never a GitHub write."""
+
+    review_id: str
+    version: int
+    summary_markdown: str = ""
+    checklist: list[ChecklistItemResponse] = Field(default_factory=list)
+    comments: list[CommentDraftResponse] = Field(default_factory=list)
+    updated_at: str
+
+
+class ReviewDraftPatchRequest(ApiModel):
+    """Optimistically versioned local draft update."""
+
+    version: int = Field(ge=0)
+    summary_markdown: str = Field(default="", max_length=100_000)
+    checklist: list[ChecklistItemResponse] = Field(default_factory=list, max_length=200)
+    comments: list[CommentDraftResponse] = Field(default_factory=list, max_length=200)
+
+
+class ReviewComparisonResponse(ApiModel):
+    """Revision-to-revision finding delta for local review history."""
+
+    review_id: str
+    previous_review_id: str | None = None
+    new_finding_ids: list[str] = Field(default_factory=list)
+    fixed_finding_ids: list[str] = Field(default_factory=list)
+    persistent_finding_ids: list[str] = Field(default_factory=list)
+    reopened_finding_ids: list[str] = Field(default_factory=list)
+
+
+class JobPageResponse(ApiModel):
+    """One workspace-scoped page of persisted jobs."""
+
+    items: list[JobResponse]
+    next_cursor: str | None = None
+
+
 class ReviewSessionResponse(ApiModel):
     """Revision-bound persisted local review."""
 
@@ -264,6 +510,11 @@ class ReviewSessionResponse(ApiModel):
     created_at: str
     summary: dict[str, JsonValue]
     findings: list[ReviewFindingResponse] = Field(default_factory=list)
+    schema_version: int = 1
+    context: ReviewContextResponse | None = None
+    files: list[ChangedFileResponse] = Field(default_factory=list)
+    lenses: list[ReviewLensResponse] = Field(default_factory=list)
+    draft: ReviewDraftResponse | None = None
 
 
 class FindingPatchRequest(ApiModel):

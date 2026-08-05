@@ -27,6 +27,35 @@ export interface Workspace {
   lastOpened: string;
   manifests: string[];
   handlerAvailability: Record<string, HandlerAvailability>;
+  defaultBaseBranch?: string;
+  changedFileCount: number;
+}
+
+export interface ActionInputField {
+  key: string;
+  type: 'string' | 'integer' | 'boolean';
+  label: string;
+  required?: boolean;
+  default?: unknown;
+  minimum?: number;
+  placeholder?: string;
+  help?: string;
+}
+
+export interface ActionConfirmation {
+  required: boolean;
+  kind: 'fixed_command';
+  previewEndpoint: string;
+}
+
+export interface ActionPreview {
+  actionId: string;
+  commands: string[][];
+  sources: string[];
+  sideEffects: string[];
+  timeoutSeconds: number;
+  worktreeDigest: string;
+  confirmationDigest: string;
 }
 
 export interface ActionDefinition {
@@ -42,6 +71,10 @@ export interface ActionDefinition {
   expectedOutputs: string[];
   handlerAvailable: boolean;
   handlerStatus: HandlerAvailability;
+  availabilityReason?: string;
+  inputFields?: ActionInputField[];
+  confirmation?: ActionConfirmation;
+  aiSupported?: boolean;
   defaultOptions: Record<string, unknown>;
   optionsSchema?: Record<string, unknown>;
 }
@@ -71,6 +104,11 @@ export interface Job {
   errorMessage?: string;
   summary?: Record<string, unknown>;
   outputTruncated?: boolean;
+}
+
+export interface JobPage {
+  items: Job[];
+  nextCursor?: string;
 }
 
 export interface JobEvent {
@@ -211,6 +249,7 @@ export interface ProviderConfig {
   status: ProviderStatus;
   isDefault: boolean;
   hasCredential: boolean;
+  authMode: 'api_key' | 'none';
   validatedAt?: string;
   statusMessage?: string;
 }
@@ -272,12 +311,146 @@ export interface AIUsageRecord {
   errorCode?: string;
 }
 
+export interface AIUsagePage {
+  items: AIUsageRecord[];
+  nextCursor?: string;
+}
+
 export interface PersistedFinding {
   id: string;
   reviewId: string;
   payload: Record<string, unknown>;
   status: 'open' | 'dismissed' | 'resolved' | 'reopened';
   reason?: string;
+}
+
+export interface ReviewDiffLine {
+  kind: 'context' | 'added' | 'removed';
+  content: string;
+  oldLine?: number | null;
+  newLine?: number | null;
+}
+
+export interface ReviewDiffHunk {
+  id: string;
+  path: string;
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  header: string;
+  lines: ReviewDiffLine[];
+}
+
+export interface ChangedReviewFile {
+  path: string;
+  status: 'added' | 'modified' | 'deleted' | 'renamed' | 'unknown';
+  additions: number;
+  deletions: number;
+  binary: boolean;
+  truncated: boolean;
+  hunks: ReviewDiffHunk[];
+}
+
+export interface ReviewDependencyGraph {
+  schemaVersion: number;
+  nodes: Array<{
+    id: string;
+    path: string;
+    language: 'python' | 'javascript' | 'typescript';
+    changed: boolean;
+  }>;
+  edges: Array<{
+    source: string;
+    target: string;
+    specifier: string;
+    kind: 'import' | 're_export' | 'require';
+    language: 'python' | 'javascript' | 'typescript';
+    line?: number | null;
+    confidence: 'verified' | 'inferred';
+  }>;
+  unresolvedSpecifiers: string[];
+  unsupportedFiles: string[];
+  truncated: boolean;
+}
+
+export interface ReviewCoverageOverlay {
+  schemaVersion: number;
+  reportPath: string;
+  revision: string;
+  worktreeDigest: string;
+  lines: Array<{ path: string; line: number; hits: number; changed: boolean }>;
+  executableLines: number;
+  coveredLines: number;
+  changedLines: number;
+  changedLinesCovered: number;
+  truncated: boolean;
+}
+
+export interface ReviewContext {
+  source: 'local' | 'github';
+  comparisonMode: 'base_branch' | 'staged' | 'unstaged' | 'commit_range' | 'github_pr';
+  title?: string | null;
+  prNumber?: number | null;
+  url?: string | null;
+  state?: string | null;
+  baseRef?: string | null;
+  headRef?: string | null;
+  baseRevision: string;
+  headRevision: string;
+  additions: number;
+  deletions: number;
+  changedFileCount: number;
+  truncated: boolean;
+}
+
+export interface ReviewLens {
+  id: string;
+  kind: string;
+  title: string;
+  state: 'ready' | 'partial' | 'blocked' | 'unavailable';
+  description: string;
+  data: Record<string, unknown>;
+  provenanceSources: string[];
+  sourceFindingIds: string[];
+  truncated: boolean;
+  reason?: string | null;
+}
+
+export interface ReviewChecklistItem {
+  id: string;
+  label: string;
+  checked: boolean;
+  sourceFindingIds: string[];
+}
+
+export interface ReviewCommentDraft {
+  id: string;
+  body: string;
+  path?: string | null;
+  line?: number | null;
+  endLine?: number | null;
+  hunkId?: string | null;
+  findingId?: string | null;
+  stale: boolean;
+}
+
+export interface ReviewDraft {
+  reviewId: string;
+  version: number;
+  summaryMarkdown: string;
+  checklist: ReviewChecklistItem[];
+  comments: ReviewCommentDraft[];
+  updatedAt: string;
+}
+
+export interface ReviewComparison {
+  reviewId: string;
+  previousReviewId?: string | null;
+  newFindingIds: string[];
+  fixedFindingIds: string[];
+  persistentFindingIds: string[];
+  reopenedFindingIds: string[];
 }
 
 export interface PersistedReview {
@@ -292,6 +465,11 @@ export interface PersistedReview {
   createdAt: string;
   summary: Record<string, unknown>;
   findings: PersistedFinding[];
+  schemaVersion: number;
+  context?: ReviewContext | null;
+  files: ChangedReviewFile[];
+  lenses: ReviewLens[];
+  draft?: ReviewDraft | null;
 }
 
 export interface APIErrorResponse {

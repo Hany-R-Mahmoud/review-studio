@@ -56,6 +56,7 @@ def parse_pull_request_patch(patch: str, fallback_files: tuple[str, ...] = ()) -
     """Normalize bounded unified diff into review evidence."""
     changed_files: list[str] = []
     changed_lines: dict[str, list[int]] = {}
+    file_stats: dict[str, list[int]] = {}
     additions = 0
     deletions = 0
     current_path = ""
@@ -69,6 +70,7 @@ def parse_pull_request_patch(patch: str, fallback_files: tuple[str, ...] = ()) -
             if current_path != "/dev/null":
                 changed_files.append(current_path)
                 _ = changed_lines.setdefault(current_path, [])
+                _ = file_stats.setdefault(current_path, [0, 0])
             continue
         if line.startswith("---"):
             continue
@@ -82,9 +84,11 @@ def parse_pull_request_patch(patch: str, fallback_files: tuple[str, ...] = ()) -
         if line.startswith("+"):
             additions += 1
             changed_lines[current_path].append(current_line)
+            file_stats[current_path][0] += 1
             current_line += 1
         elif line.startswith("-"):
             deletions += 1
+            file_stats[current_path][1] += 1
         else:
             current_line += 1
     normalized_files = tuple(dict.fromkeys((*changed_files, *fallback_files)))
@@ -95,6 +99,9 @@ def parse_pull_request_patch(patch: str, fallback_files: tuple[str, ...] = ()) -
         patch=patch[:REMOTE_DIFF_LIMIT],
         changed_lines=tuple(
             (path, tuple(lines)) for path, lines in sorted(changed_lines.items())
+        ),
+        file_stats=tuple(
+            (path, counts[0], counts[1]) for path, counts in sorted(file_stats.items())
         ),
     )
 
@@ -115,7 +122,7 @@ def analyze_github(request: ActionRequest) -> HandlerOutcome:  # noqa: C901, PLR
             messages=("PR target validated", "Network policy checked"),
         )
     fields = (
-        "number,title,state,baseRefName,headRefName,headRefOid,changedFiles,additions,deletions,url"
+        "number,title,state,baseRefName,headRefName,baseRefOid,headRefOid,changedFiles,additions,deletions,url"
     )
     check = CheckDefinition(
         id="github.pr.view",
@@ -230,6 +237,12 @@ def _complete_github_analysis(
                 "additions": _json_scalar(payload, "additions"),
                 "deletions": _json_scalar(payload, "deletions"),
                 "state": state if isinstance(state, str) else "unknown",
+                "title": display_title,
+                "url": url if isinstance(url, str) else None,
+                "baseRef": _json_scalar(payload, "baseRefName"),
+                "headRef": _json_scalar(payload, "headRefName"),
+                "baseRevision": _json_scalar(payload, "baseRefOid"),
+                "headRevision": _json_scalar(payload, "headRefOid"),
                 "remotePatchFiles": len(evidence.diff.changed_files),
                 "remotePatchAdditions": evidence.diff.additions,
                 "remotePatchDeletions": evidence.diff.deletions,

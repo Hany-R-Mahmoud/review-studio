@@ -13,6 +13,8 @@ interface DashboardData {
   runAction: (actionId: string, input?: Record<string, unknown>) => Promise<Job | null>;
   cancelJob: (jobId: string) => Promise<void>;
   retryJob: (jobId: string) => Promise<Job | null>;
+  hasMoreJobs: boolean;
+  loadMoreJobs: () => Promise<void>;
 }
 
 function messageFrom(error: unknown): string {
@@ -23,6 +25,7 @@ export function useDashboardData(): DashboardData {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [actions, setActions] = useState<ActionDefinition[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [nextJobsCursor, setNextJobsCursor] = useState<string | undefined>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const subscriptions = useRef(new Map<string, () => void>());
@@ -56,7 +59,8 @@ export function useDashboardData(): DashboardData {
       ]);
       setWorkspace(nextWorkspace);
       setActions(nextActions);
-      setJobs(nextJobs);
+        setJobs(nextJobs.items);
+        setNextJobsCursor(nextJobs.nextCursor);
     } catch (caught: unknown) {
       setError(messageFrom(caught));
     } finally {
@@ -83,6 +87,17 @@ export function useDashboardData(): DashboardData {
       setError(messageFrom(caught));
     }
   }, [trackJob]);
+
+  const loadMoreJobs = useCallback(async () => {
+    if (!nextJobsCursor) return;
+    try {
+      const page = await api.fetchJobs(undefined, nextJobsCursor);
+      setJobs((current) => [...current, ...page.items.filter((job) => !current.some((item) => item.id === job.id))]);
+      setNextJobsCursor(page.nextCursor);
+    } catch (caught: unknown) {
+      setError(messageFrom(caught));
+    }
+  }, [nextJobsCursor]);
 
   const runAction = useCallback(
     async (actionId: string, input: Record<string, unknown> = {}) => {
@@ -127,5 +142,7 @@ export function useDashboardData(): DashboardData {
     runAction,
     cancelJob,
     retryJob,
+    hasMoreJobs: Boolean(nextJobsCursor),
+    loadMoreJobs,
   };
 }

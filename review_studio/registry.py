@@ -1,10 +1,21 @@
 """Truthful action capability registry."""
 
+import json
+import os
+import shutil
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Final
+from pathlib import Path
+from typing import Final, cast
 
 from review_studio.action_contracts import action_contract
-from review_studio.schemas import ActionResponse, HandlerAvailability, Lane
+from review_studio.schemas import (
+    ActionConfirmation,
+    ActionInputField,
+    ActionResponse,
+    HandlerAvailability,
+    Lane,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,16 +215,118 @@ ACTION_SEEDS: Final[tuple[ActionSeed, ...]] = (
 )
 
 
-def action_status(_action_id: str) -> HandlerAvailability:
-    """Return the live capability state for a registered action."""
-    return "ready"
+AI_SUPPORTED_ACTIONS: Final[frozenset[str]] = frozenset(
+    {
+        "pr.analyze_local",
+        "pr.analyze_github",
+        "pr.generate_summary",
+        "complexity.create_refactor_plan",
+        "test.generate_focused",
+        "test.diagnose_failure",
+        "security.review",
+        "security.create_remediation_plan",
+        "runtime.explain_cluster",
+        "docs.scan_missing",
+        "dependency.plan_upgrade",
+        "type.scan",
+        "review.run_full",
+    }
+)
+
+COMMAND_ACTIONS: Final[frozenset[str]] = frozenset(
+    {"lint.run", "lint.evaluate_gate", "verification.discover_checks", "verification.run_checks"}
+)
 
 
-def list_actions() -> list[ActionResponse]:
+def action_input_fields(action_id: str) -> list[ActionInputField]:
+    """Return the typed inputs required by one stable action."""
+    if action_id in {"pr.analyze_local", "review.run_full"}:
+        return [
+            ActionInputField(
+                key="baseBranch",
+                type="string",
+                label="Base branch",
+                required=True,
+                placeholder="main or master",
+                help="The branch used for the merge-base comparison.",
+            )
+        ]
+    if action_id == "pr.analyze_github":
+        return [
+            ActionInputField(
+                key="prNumber",
+                type="integer",
+                label="Pull request number",
+                required=True,
+                minimum=1,
+                placeholder="123",
+            )
+        ]
+    return []
+
+
+def _package_scripts(root: Path) -> dict[str, object]:
+    """Read package scripts without executing repository code."""
+    package_file = root / "package.json"
+    try:
+        payload = cast("object", json.loads(package_file.read_text(encoding="utf-8")))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(payload, Mapping):
+        return {}
+    payload_map = cast("Mapping[str, object]", payload)
+    scripts = payload_map.get("scripts")
+    if not isinstance(scripts, Mapping):
+        return {}
+    scripts_map = cast("Mapping[str, object]", scripts)
+    return dict(scripts_map)
+
+
+def _has_log_source(root: Path) -> bool:
+    """Check for bounded runtime log sources without scanning generated trees."""
+    for candidate in root.iterdir():
+        if candidate.is_file() and candidate.suffix.lower() in {".log", ".txt"}:
+            return True
+    return False
+
+
+def action_status(  # noqa: C901, PLR0911
+    action_id: str, root: Path | None = None
+) -> tuple[HandlerAvailability, str | None]:
+    """Return live capability state and an actionable reason."""
+    if root is None:
+        return "ready", None
+    if not root.is_dir():
+        return "missing_prereq", "The selected workspace is not readable."
+    if action_id == "pr.analyze_github":
+        if os.environ.get("REVIEW_STUDIO_ENABLE_NETWORK") != "1":
+            return "unconfigured_live", "Network access is disabled for the GitHub adapter."
+        if shutil.which("gh") is None:
+            return "missing_prereq", "GitHub CLI is not installed."
+    if (
+        action_id in {"pr.analyze_local", "review.run_full", "workspace.git_status"}
+        and not (root / ".git").exists()
+    ):
+        return "missing_prereq", "A Git repository is required for this action."
+    if (
+        action_id in {"lint.run", "lint.evaluate_gate"}
+        and "lint" not in _package_scripts(root)
+    ):
+        return "missing_prereq", "No repository-owned lint script was discovered."
+    if action_id in {"verification.discover_checks", "verification.run_checks"}:
+        scripts = _package_scripts(root)
+        if not any(name in scripts for name in ("check", "test", "verify", "lint")):
+            return "missing_prereq", "No approved package.json check script was discovered."
+    if action_id.startswith("runtime.") and not _has_log_source(root):
+        return "missing_prereq", "No bounded .log or .txt runtime source was discovered."
+    return "ready", None
+
+
+def list_actions(root: Path | None = None) -> list[ActionResponse]:
     """Return all stable action IDs with honest availability."""
     actions: list[ActionResponse] = []
     for seed in ACTION_SEEDS:
-        status = action_status(seed.id)
+        status, reason = action_status(seed.id, root)
         contract = action_contract(seed.id, seed.module)
         actions.append(
             ActionResponse(
@@ -229,8 +342,20 @@ def list_actions() -> list[ActionResponse]:
                 else "read_only",
                 prerequisites=list(contract.prerequisites),
                 expected_outputs=list(contract.outputs),
-                handler_available=status == "ready",
-                handler_status=status,
-            )
+            handler_available=status == "ready",
+            handler_status=status,
+            availability_reason=reason,
+            input_fields=action_input_fields(seed.id),
+            confirmation=(
+                ActionConfirmation(
+                    required=True,
+                    kind="fixed_command",
+                    preview_endpoint=f"/api/actions/{seed.id}/preview",
+                )
+                if seed.id in COMMAND_ACTIONS
+                else None
+            ),
+            ai_supported=seed.id in AI_SUPPORTED_ACTIONS,
+        )
         )
     return actions

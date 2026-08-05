@@ -27,10 +27,67 @@ from review_studio.handlers.runner import (
     redact_output,
     run_check,
 )
+from review_studio.schemas import CoverageLineResponse, CoverageOverlayResponse
 
 FAILURE_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"(?i)(assertionerror|error:|failed|failure|traceback)"
 )
+MAX_COVERAGE_LINES: Final[int] = 20_000
+LCOV_MIN_FIELDS: Final[int] = 2
+
+
+def _coverage_path(root: Path, raw_path: str) -> str:
+    """Normalize report paths without allowing them to escape the workspace boundary."""
+    candidate = Path(raw_path)
+    if candidate.is_absolute():
+        try:
+            return candidate.resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            return candidate.name
+    return candidate.as_posix().lstrip("./")
+
+
+def _coverage_records(
+    root: Path, report_path: str, content: str
+) -> tuple[tuple[str, int, int], ...] | None:
+    """Parse supported line records while preserving the source file for each line."""
+    records: list[tuple[str, int, int]] = []
+    if report_path.endswith("lcov.info"):
+        current_file: str | None = None
+        for raw in content.splitlines():
+            if raw.startswith("SF:"):
+                current_file = _coverage_path(root, raw[3:])
+                continue
+            if current_file is None or not raw.startswith("DA:"):
+                continue
+            fields = raw[3:].split(",")
+            if (
+                len(fields) < LCOV_MIN_FIELDS
+                or not fields[0].isdigit()
+                or not fields[1].lstrip("-").isdigit()
+            ):
+                continue
+            records.append((current_file, int(fields[0]), int(fields[1])))
+        return tuple(records)
+    try:
+        xml_root = ElementTree.fromstring(content)
+    except ElementTree.ParseError:
+        return None
+    for class_node in xml_root.findall(".//class"):
+        class_file = class_node.attrib.get("filename", "")
+        for line_node in class_node.findall("./lines/line"):
+            line_number = line_node.attrib.get("number")
+            hits = line_node.attrib.get("hits")
+            if (
+                not class_file
+                or line_number is None
+                or hits is None
+                or not line_number.isdigit()
+                or not hits.lstrip("-").isdigit()
+            ):
+                continue
+            records.append((_coverage_path(root, class_file), int(line_number), int(hits)))
+    return tuple(records)
 
 
 def _find_check(evidence: RepositoryEvidence, name: str) -> CheckDefinition | None:
@@ -143,7 +200,7 @@ def select_affected_tests(request: ActionRequest) -> HandlerOutcome:
     )
 
 
-def analyze_coverage(request: ActionRequest) -> HandlerOutcome:  # noqa: C901 - format branches are explicit
+def analyze_coverage(request: ActionRequest) -> HandlerOutcome:
     """Parse LCOV or Cobertura/coverage.py XML when a report exists."""
     evidence = evidence_for(request)
     reports = tuple(
@@ -158,41 +215,54 @@ def analyze_coverage(request: ActionRequest) -> HandlerOutcome:  # noqa: C901 - 
             message="No bounded LCOV, Cobertura, or coverage.py XML report was found.",
             messages=("Coverage artifacts inspected",),
         )
-    found = 0
-    hit = 0
     report = reports[0]
-    if report.path.endswith("lcov.info"):
-        for line in report.content.splitlines():
-            if not line.startswith("DA:"):
-                continue
-            _, count = line.removeprefix("DA:").split(",", maxsplit=1)
-            if count.isdigit():
-                found += 1
-                if int(count) > 0:
-                    hit += 1
-    else:
-        try:
-            root = ElementTree.fromstring(report.content)
-        except ElementTree.ParseError:
-            return HandlerBlocked(
-                code="REPORT_INVALID",
-                message=f"Coverage report {report.path} is not valid XML.",
-                messages=("Coverage artifact located", "Coverage report parsing failed"),
-            )
-        for line in root.findall(".//line"):
-            hits = line.attrib.get("hits")
-            if hits is None or not hits.isdigit():
-                continue
-            found += 1
-            if int(hits) > 0:
-                hit += 1
+    records = _coverage_records(evidence.root, report.path, report.content)
+    if records is None:
+        return HandlerBlocked(
+            code="REPORT_INVALID",
+            message=f"Coverage report {report.path} is not valid XML or LCOV.",
+            messages=("Coverage artifact located", "Coverage report parsing failed"),
+        )
+    changed_lines = {path: set(lines) for path, lines in evidence.diff.changed_lines}
+    bounded_records = records[:MAX_COVERAGE_LINES]
+    coverage_lines = [
+        CoverageLineResponse(
+            path=path,
+            line=line,
+            hits=hits,
+            changed=line in changed_lines.get(path, set()),
+        )
+        for path, line, hits in bounded_records
+    ]
+    found = len(bounded_records)
+    hit = sum(1 for _, _, hits in bounded_records if hits > 0)
+    changed_found = sum(1 for item in coverage_lines if item.changed)
+    changed_hit = sum(1 for item in coverage_lines if item.changed and item.hits > 0)
+    overlay = CoverageOverlayResponse(
+        report_path=report.path,
+        revision=evidence.git.revision,
+        worktree_digest=evidence.worktree_digest,
+        lines=coverage_lines,
+        executable_lines=found,
+        covered_lines=hit,
+        changed_lines=changed_found,
+        changed_lines_covered=changed_hit,
+        truncated=len(records) > MAX_COVERAGE_LINES,
+    )
     percentage = round(hit * 100 / found, 2) if found else 0
     return complete_action(
         request,
         evidence,
         AnalysisDetails(
             overview=f"Parsed {found} executable coverage lines from {report.path}.",
-            metrics={"linesFound": found, "linesCovered": hit, "lineCoveragePercent": percentage},
+            metrics={
+                "linesFound": found,
+                "linesCovered": hit,
+                "lineCoveragePercent": percentage,
+                "changedLinesFound": changed_found,
+                "changedLinesCovered": changed_hit,
+            },
+            coverage_overlay=overlay,
             sources=(reports[0].path,),
             completeness="unknown" if found == 0 else "complete",
         ),

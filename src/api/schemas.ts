@@ -2,11 +2,162 @@ import * as z from 'zod';
 
 const jsonRecordSchema = z.record(z.string(), z.unknown());
 
+const diffLineSchema = z.object({
+  kind: z.enum(['context', 'added', 'removed']),
+  content: z.string(),
+  oldLine: z.number().int().positive().nullable().optional(),
+  newLine: z.number().int().positive().nullable().optional(),
+});
+
+const diffHunkSchema = z.object({
+  id: z.string(),
+  path: z.string(),
+  oldStart: z.number().int().nonnegative(),
+  oldLines: z.number().int().nonnegative(),
+  newStart: z.number().int().nonnegative(),
+  newLines: z.number().int().nonnegative(),
+  header: z.string(),
+  lines: z.array(diffLineSchema),
+});
+
+const changedFileSchema = z.object({
+  path: z.string(),
+  status: z.enum(['added', 'modified', 'deleted', 'renamed', 'unknown']),
+  additions: z.number().int().nonnegative(),
+  deletions: z.number().int().nonnegative(),
+  binary: z.boolean(),
+  truncated: z.boolean(),
+  hunks: z.array(diffHunkSchema),
+});
+
+const dependencyGraphSchema = z.object({
+  schemaVersion: z.number().int().positive(),
+  nodes: z.array(z.object({
+    id: z.string(),
+    path: z.string(),
+    language: z.enum(['python', 'javascript', 'typescript']),
+    changed: z.boolean(),
+  })),
+  edges: z.array(z.object({
+    source: z.string(),
+    target: z.string(),
+    specifier: z.string(),
+    kind: z.enum(['import', 're_export', 'require']),
+    language: z.enum(['python', 'javascript', 'typescript']),
+    line: z.number().int().positive().nullable().optional(),
+    confidence: z.enum(['verified', 'inferred']),
+  })),
+  unresolvedSpecifiers: z.array(z.string()),
+  unsupportedFiles: z.array(z.string()),
+  truncated: z.boolean(),
+});
+
+const coverageOverlaySchema = z.object({
+  schemaVersion: z.number().int().positive(),
+  reportPath: z.string(),
+  revision: z.string(),
+  worktreeDigest: z.string(),
+  lines: z.array(z.object({
+    path: z.string(),
+    line: z.number().int().positive(),
+    hits: z.number().int(),
+    changed: z.boolean(),
+  })),
+  executableLines: z.number().int().nonnegative(),
+  coveredLines: z.number().int().nonnegative(),
+  changedLines: z.number().int().nonnegative(),
+  changedLinesCovered: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+});
+
+const reviewContextSchema = z.object({
+  source: z.enum(['local', 'github']),
+  comparisonMode: z.enum(['base_branch', 'staged', 'unstaged', 'commit_range', 'github_pr']),
+  title: z.string().nullable().optional(),
+  prNumber: z.number().int().positive().nullable().optional(),
+  url: z.string().nullable().optional(),
+  state: z.string().nullable().optional(),
+  baseRef: z.string().nullable().optional(),
+  headRef: z.string().nullable().optional(),
+  baseRevision: z.string(),
+  headRevision: z.string(),
+  additions: z.number().int().nonnegative(),
+  deletions: z.number().int().nonnegative(),
+  changedFileCount: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+});
+
+const reviewLensSchema = z.object({
+  id: z.string(),
+  kind: z.string(),
+  title: z.string(),
+  state: z.enum(['ready', 'partial', 'blocked', 'unavailable']),
+  description: z.string(),
+  data: jsonRecordSchema,
+  provenanceSources: z.array(z.string()),
+  sourceFindingIds: z.array(z.string()),
+  truncated: z.boolean(),
+  reason: z.string().nullable().optional(),
+});
+
+const checklistItemSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  checked: z.boolean(),
+  sourceFindingIds: z.array(z.string()),
+});
+
+const commentDraftSchema = z.object({
+  id: z.string(),
+  body: z.string(),
+  path: z.string().nullable().optional(),
+  line: z.number().int().positive().nullable().optional(),
+  endLine: z.number().int().positive().nullable().optional(),
+  hunkId: z.string().nullable().optional(),
+  findingId: z.string().nullable().optional(),
+  stale: z.boolean(),
+});
+
+export const reviewDraftSchema = z.object({
+  reviewId: z.string(),
+  version: z.number().int().nonnegative(),
+  summaryMarkdown: z.string(),
+  checklist: z.array(checklistItemSchema),
+  comments: z.array(commentDraftSchema),
+  updatedAt: z.string(),
+});
+
+export const reviewComparisonSchema = z.object({
+  reviewId: z.string(),
+  previousReviewId: z.string().nullable().optional(),
+  newFindingIds: z.array(z.string()),
+  fixedFindingIds: z.array(z.string()),
+  persistentFindingIds: z.array(z.string()),
+  reopenedFindingIds: z.array(z.string()),
+});
+
 export const handlerAvailabilitySchema = z.enum([
   'ready',
   'missing_prereq',
   'unconfigured_live',
 ]);
+
+const actionInputFieldSchema = z.object({
+  key: z.string(),
+  type: z.enum(['string', 'integer', 'boolean']),
+  label: z.string(),
+  required: z.boolean().optional(),
+  default: z.union([z.string(), z.number(), z.boolean(), z.null()]).optional(),
+  minimum: z.number().int().optional(),
+  placeholder: z.string().optional(),
+  help: z.string().optional(),
+});
+
+const actionConfirmationSchema = z.object({
+  required: z.boolean(),
+  kind: z.literal('fixed_command'),
+  previewEndpoint: z.string(),
+});
 
 export const jobStatusSchema = z.enum([
   'queued',
@@ -32,6 +183,8 @@ export const workspaceSchema = z.object({
   lastOpened: z.string(),
   manifests: z.array(z.string()),
   handlerAvailability: z.record(z.string(), handlerAvailabilitySchema),
+  defaultBaseBranch: z.string().optional(),
+  changedFileCount: z.number().int().nonnegative(),
 });
 
 export const actionSchema = z.object({
@@ -53,7 +206,21 @@ export const actionSchema = z.object({
   expectedOutputs: z.array(z.string()),
   handlerAvailable: z.boolean(),
   handlerStatus: handlerAvailabilitySchema,
+  availabilityReason: z.string().nullable().optional(),
+  inputFields: z.array(actionInputFieldSchema),
+  confirmation: actionConfirmationSchema.nullable().optional(),
+  aiSupported: z.boolean(),
   defaultOptions: jsonRecordSchema,
+});
+
+export const actionPreviewSchema = z.object({
+  actionId: z.string(),
+  commands: z.array(z.array(z.string())),
+  sources: z.array(z.string()),
+  sideEffects: z.array(z.string()),
+  timeoutSeconds: z.number().int().nonnegative(),
+  worktreeDigest: z.string(),
+  confirmationDigest: z.string(),
 });
 
 const repositoryStateSchema = z.object({
@@ -127,6 +294,10 @@ export const analysisSummarySchema = z.object({
     })),
     truncated: z.boolean(),
   })).default([]),
+  files: z.array(changedFileSchema).default([]),
+  dependencyGraph: dependencyGraphSchema.nullable().optional(),
+  coverageOverlay: coverageOverlaySchema.nullable().optional(),
+  diffTruncated: z.boolean().default(false),
   reviewSessionId: z.string().optional(),
   provenance: z.object({
     handler: z.string(),
@@ -158,6 +329,11 @@ export const jobSchema = z.object({
   errorMessage: z.string().optional(),
   summary: jsonRecordSchema.optional(),
   predecessorId: z.string().optional(),
+});
+
+export const jobPageSchema = z.object({
+  items: jobSchema.array(),
+  nextCursor: z.string().nullable().optional(),
 });
 
 export const jobEventSchema = z.object({
@@ -199,6 +375,7 @@ export const providerSchema = z.object({
   status: providerStatusSchema,
   isDefault: z.boolean(),
   hasCredential: z.boolean(),
+  authMode: z.enum(['api_key', 'none']).default('api_key'),
   validatedAt: z.string().optional(),
   statusMessage: z.string().optional(),
 });
@@ -260,6 +437,11 @@ export const aiUsageSchema = z.object({
   errorCode: z.string().optional(),
 });
 
+export const aiUsagePageSchema = z.object({
+  items: aiUsageSchema.array(),
+  nextCursor: z.string().nullable().optional(),
+});
+
 export const reviewFindingSchema = z.object({
   id: z.string(),
   reviewId: z.string(),
@@ -280,6 +462,11 @@ export const reviewSessionSchema = z.object({
   createdAt: z.string(),
   summary: jsonRecordSchema,
   findings: z.array(reviewFindingSchema),
+  schemaVersion: z.number().int().positive().default(1),
+  context: reviewContextSchema.nullable().optional(),
+  files: z.array(changedFileSchema).default([]),
+  lenses: z.array(reviewLensSchema).default([]),
+  draft: reviewDraftSchema.nullable().optional(),
 });
 
 export const artifactSchema = z.object({

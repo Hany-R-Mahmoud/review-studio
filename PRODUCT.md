@@ -18,6 +18,9 @@ Open one local repository, understand its current Git state, run bounded review 
 - Repository commands use argument arrays with no shell interpolation.
 - Repository policy is optional, bounded TOML at `.review-studio/config.toml`; invalid policy fails closed to built-in defaults.
 - Repeated local reviews keep revision-stable finding threads and reopen stale statuses when the worktree changes.
+- The PR Review pack opens a dedicated three-pane workspace with revision context, parsed changed-file hunks, evidence-backed lenses, finding triage, provenance, and local-only review authoring.
+- Review summaries, checklists, and anchored comment drafts autosave to SQLite with optimistic versions; conflicts are surfaced instead of overwriting local work.
+- Review history exposes new, fixed, persistent, and reopened finding IDs. The workspace renders typed internal Python/JavaScript/TypeScript dependency edges and per-line coverage when those bounded analyzers have evidence; missing or remote-only evidence remains explicitly unavailable.
 - External writes require explicit configuration and confirmation; telemetry is off by default.
 
 ## Distribution boundary

@@ -62,11 +62,17 @@ export function Overview({
   const readyActions = actions.filter((action) => action.handlerAvailable);
   const gatedActions = actions.length - readyActions.length;
   const recentJobs = jobs.slice(0, 5);
+  const nextAction = !workspace
+    ? null
+    : jobs.length === 0
+      ? actions.find((action) => action.id === 'workspace.inspect' && action.handlerAvailable)
+      : actions.find((action) => action.id === 'review.run_full' && action.handlerAvailable)
+        ?? actions.find((action) => action.id === 'verification.run_checks' && action.handlerAvailable);
   const previewFullReview = async () => {
     setPreviewBusy(true);
     setPreviewError(null);
     try {
-      setAiPreview(await api.previewAIContext('review.run_full', { baseBranch: 'main' }));
+      setAiPreview(await api.previewAIContext('review.run_full', { baseBranch: workspace?.defaultBaseBranch ?? 'main' }));
     } catch (error: unknown) {
       setAiPreview(null);
       setPreviewError(error instanceof Error ? error.message : 'AI context preview failed.');
@@ -91,7 +97,7 @@ export function Overview({
             className="button button--primary"
             disabled={aiEnabled && !aiPreview}
             onClick={() => onRunAction('review.run_full', {
-              baseBranch: 'main',
+              baseBranch: workspace?.defaultBaseBranch ?? 'main',
               aiEnabled,
               ...(aiEnabled && aiPreview ? { aiContextDigest: aiPreview.contextDigest } : {}),
             })}
@@ -129,7 +135,16 @@ export function Overview({
             <dt>Capabilities</dt>
             <dd>{readyActions.length} ready · {gatedActions} gated</dd>
           </div>
+          <div>
+            <dt>Change scope</dt>
+            <dd>{workspace?.changedFileCount ?? 0} changed files · base {workspace?.defaultBaseBranch ?? 'unresolved'}</dd>
+          </div>
         </dl>
+      </section>
+
+      <section className="evidence-panel next-action-panel" aria-labelledby="next-action-title">
+        <div className="panel-heading"><div><span className="eyebrow">Decision support</span><h2 id="next-action-title">Suggested next action</h2></div></div>
+        {nextAction ? <><p><strong>{nextAction.title}</strong> is the next evidence step for this workspace.</p><small>{nextAction.purpose}</small><button className="button button--primary" onClick={() => onRunAction(nextAction.id, nextAction.id === 'review.run_full' ? { baseBranch: workspace?.defaultBaseBranch ?? 'main' } : {})}>Open {nextAction.title}</button></> : <p className="empty-state">No supported next action can be recommended yet. Inspect the workspace and resolve the displayed capability gaps.</p>}
       </section>
 
       <section aria-labelledby="runway-title">

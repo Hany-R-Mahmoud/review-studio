@@ -2,7 +2,7 @@ import { Eye, Play, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../api/client';
 import { CapabilityBadge, StatusBadge } from '../design-system/StatusBadge';
-import type { ActionDefinition, AIContextPreview, Job } from '../types';
+import type { ActionDefinition, ActionPreview, AIContextPreview, Job } from '../types';
 
 const AI_ACTIONS = new Set([
   'pr.analyze_local',
@@ -25,6 +25,8 @@ interface PackViewProps {
   laneName: string;
   question: string;
   actions: ActionDefinition[];
+  initialActionId?: string | null;
+  defaultBaseBranch?: string;
   jobs: Job[];
   onRunAction: (actionId: string, input?: Record<string, unknown>) => void;
   onSelectJob: (jobId: string) => void;
@@ -36,38 +38,42 @@ export function PackView({
   laneName,
   question,
   actions,
+  initialActionId,
+  defaultBaseBranch,
   jobs,
   onRunAction,
   onSelectJob,
 }: PackViewProps) {
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [localBaseBranch, setLocalBaseBranch] = useState('main');
+  const [selectedId, setSelectedId] = useState<string | null>(initialActionId);
+  const [localBaseBranch, setLocalBaseBranch] = useState(defaultBaseBranch ?? 'main');
   const [githubPrNumber, setGithubPrNumber] = useState('');
   const [executionConfirmed, setExecutionConfirmed] = useState(false);
   const [aiEnabled, setAiEnabled] = useState(false);
   const [aiPreview, setAiPreview] = useState<AIContextPreview | null>(null);
+  const [commandPreview, setCommandPreview] = useState<ActionPreview | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const selectedAction =
     actions.find((action) => action.id === selectedId) ?? actions.at(0) ?? null;
   const requiresLocalBase = selectedAction?.id === 'pr.analyze_local' || selectedAction?.id === 'review.run_full';
   const requiresGithubInput = selectedAction?.id === 'pr.analyze_github';
-  const requiresExecutionConfirmation = selectedAction?.id === 'lint.run'
-    || selectedAction?.id === 'lint.evaluate_gate'
-    || selectedAction?.id === 'verification.run_checks';
-  const supportsAi = selectedAction !== null && AI_ACTIONS.has(selectedAction.id);
+  const requiresExecutionConfirmation = selectedAction?.confirmation?.required ?? false;
+  const supportsAi = selectedAction !== null && (selectedAction.aiSupported ?? AI_ACTIONS.has(selectedAction.id));
   const parsedGithubPrNumber = Number(githubPrNumber);
   const githubInputValid = Number.isInteger(parsedGithubPrNumber) && parsedGithubPrNumber > 0;
   const packJobs = jobs.filter((job) =>
     actions.some((action) => action.id === job.actionId),
   );
-  const actionInput = (): Record<string, unknown> => requiresGithubInput
-    ? { prNumber: parsedGithubPrNumber }
-    : requiresExecutionConfirmation
-      ? { confirmed: executionConfirmed }
-      : requiresLocalBase && localBaseBranch.trim()
-        ? { baseBranch: localBaseBranch.trim() }
-        : {};
+  const actionInput = (): Record<string, unknown> => {
+    const input: Record<string, unknown> = {};
+    if (requiresGithubInput) input.prNumber = parsedGithubPrNumber;
+    if (requiresLocalBase && localBaseBranch.trim()) input.baseBranch = localBaseBranch.trim();
+    if (requiresExecutionConfirmation) {
+      input.confirmed = executionConfirmed;
+      input.confirmationDigest = commandPreview?.confirmationDigest;
+    }
+    return input;
+  };
 
   const previewContext = async () => {
     if (!selectedAction) return;
@@ -78,6 +84,20 @@ export function PackView({
     } catch (error: unknown) {
       setAiPreview(null);
       setPreviewError(error instanceof Error ? error.message : 'AI context preview failed.');
+    } finally {
+      setPreviewBusy(false);
+    }
+  };
+
+  const previewCommand = async () => {
+    if (!selectedAction?.confirmation) return;
+    setPreviewBusy(true);
+    setPreviewError(null);
+    try {
+      setCommandPreview(await api.previewAction(selectedAction.id, actionInput()));
+    } catch (error: unknown) {
+      setCommandPreview(null);
+      setPreviewError(error instanceof Error ? error.message : 'Command preview failed.');
     } finally {
       setPreviewBusy(false);
     }
@@ -102,7 +122,7 @@ export function PackView({
               className="action-row"
               data-selected={selectedAction?.id === action.id}
               key={action.id}
-              onClick={() => { setSelectedId(action.id); setAiPreview(null); setPreviewError(null); }}
+              onClick={() => { setSelectedId(action.id); setAiPreview(null); setCommandPreview(null); setExecutionConfirmed(false); setPreviewError(null); }}
             >
               <span>
                 <strong>{action.title}</strong>
@@ -126,6 +146,7 @@ export function PackView({
                   disabled={!selectedAction.handlerAvailable
                     || (requiresGithubInput && !githubInputValid)
                     || (requiresExecutionConfirmation && !executionConfirmed)
+                    || (requiresExecutionConfirmation && commandPreview?.confirmationDigest === undefined)
                     || (supportsAi && aiEnabled && aiPreview?.actionId !== selectedAction.id)}
                   onClick={() => {
                     const input = actionInput();
@@ -143,6 +164,8 @@ export function PackView({
                       ? 'Enter PR number'
                       : requiresExecutionConfirmation && !executionConfirmed
                         ? 'Confirm execution'
+                        : requiresExecutionConfirmation && commandPreview?.confirmationDigest === undefined
+                          ? 'Preview command'
                         : supportsAi && aiEnabled && aiPreview?.actionId !== selectedAction.id
                           ? 'Preview AI context'
                       : 'Run action'}
@@ -155,7 +178,7 @@ export function PackView({
                   <input
                     autoCapitalize="none"
                     autoCorrect="off"
-                    onChange={(event) => { setLocalBaseBranch(event.target.value); setAiPreview(null); }}
+                    onChange={(event) => { setLocalBaseBranch(event.target.value); setAiPreview(null); setCommandPreview(null); setExecutionConfirmed(false); }}
                     placeholder="main"
                     spellCheck="false"
                     type="text"
@@ -170,7 +193,7 @@ export function PackView({
                   <input
                     inputMode="numeric"
                     min="1"
-                    onChange={(event) => { setGithubPrNumber(event.target.value); setAiPreview(null); }}
+                    onChange={(event) => { setGithubPrNumber(event.target.value); setAiPreview(null); setCommandPreview(null); setExecutionConfirmed(false); }}
                     placeholder="42"
                     step="1"
                     type="number"
@@ -180,11 +203,17 @@ export function PackView({
                 </label>
               )}
               {requiresExecutionConfirmation && (
-                <label className="action-input action-input--check">
+                <section className="action-input action-input--check">
                   <span>Execution confirmation</span>
-                  <input type="checkbox" checked={executionConfirmed} onChange={(event) => { setExecutionConfirmed(event.target.checked); setAiPreview(null); }} />
-                  <small>Runs only repository-discovered fixed-argument commands. Normal tool caches may be created.</small>
-                </label>
+                  <button className="button" disabled={previewBusy} onClick={() => void previewCommand()}>
+                    {previewBusy ? 'Building preview…' : commandPreview ? 'Refresh command preview' : 'Preview command'}
+                  </button>
+                  {commandPreview && <>
+                    <ul className="command-preview">{commandPreview.commands.map((command) => <li className="mono" key={command.join('\u0000')}>{command.join(' ')}</li>)}</ul>
+                    <small>{commandPreview.sources.join(', ')} · {commandPreview.timeoutSeconds}s timeout · {commandPreview.sideEffects.join(' ')}</small>
+                    <label><input type="checkbox" checked={executionConfirmed} onChange={(event) => { setExecutionConfirmed(event.target.checked); }} /> I confirm these exact commands.</label>
+                  </>}
+                </section>
               )}
               {supportsAi && (
                 <label className="action-input action-input--check">
@@ -246,7 +275,7 @@ export function PackView({
               </dl>
               {!selectedAction.handlerAvailable && (
                 <p className="availability-note">
-                  This external-write action requires its configured adapter and explicit confirmation.
+                  {selectedAction.availabilityReason ?? 'This action is not available for the selected workspace.'}
                 </p>
               )}
             </>
