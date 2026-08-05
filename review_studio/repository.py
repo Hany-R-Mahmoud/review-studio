@@ -68,6 +68,7 @@ class GitSnapshot:
     revision: str
     dirty: bool
     changed_files: tuple[str, ...]
+    default_base_branch: str | None = None
 
 
 def worktree_fingerprint(root: Path, snapshot: GitSnapshot | None = None) -> str:
@@ -122,11 +123,48 @@ def inspect_git(root: Path) -> GitSnapshot:
     """Read current Git facts without invoking a shell."""
     revision_result = run_git(root, ["rev-parse", "HEAD"])
     if revision_result is None or revision_result.returncode != 0:
-        return GitSnapshot(is_git=False, branch="", revision="", dirty=False, changed_files=())
+        return GitSnapshot(
+            is_git=False,
+            branch="",
+            revision="",
+            dirty=False,
+            changed_files=(),
+            default_base_branch=None,
+        )
 
     branch_result = run_git(root, ["branch", "--show-current"])
     status_result = run_git(root, ["status", "--porcelain=v1", "-z"])
     branch = branch_result.stdout.strip() if branch_result is not None else ""
+    remote_head_result = run_git(
+        root,
+        ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+    )
+    remote_head = (
+        remote_head_result.stdout.strip()
+        if remote_head_result and remote_head_result.returncode == 0
+        else ""
+    )
+    default_base_branch = remote_head.removeprefix("origin/") or None
+    if default_base_branch is None:
+        configured_default_result = run_git(root, ["config", "--get", "init.defaultBranch"])
+        configured_default = (
+            configured_default_result.stdout.strip()
+            if configured_default_result and configured_default_result.returncode == 0
+            else ""
+        )
+        candidates = tuple(
+            candidate
+            for candidate in (configured_default, "main", "master", "trunk", "develop")
+            if candidate
+        )
+        for candidate in candidates:
+            candidate_result = run_git(
+                root,
+                ["show-ref", "--verify", "--quiet", f"refs/heads/{candidate}"],
+            )
+            if candidate_result is not None and candidate_result.returncode == 0:
+                default_base_branch = candidate
+                break
     entries = status_result.stdout.split("\0") if status_result is not None else []
     changed_files: list[str] = []
     entry_index = 0
@@ -147,6 +185,7 @@ def inspect_git(root: Path) -> GitSnapshot:
         revision=revision_result.stdout.strip(),
         dirty=bool(changed_files),
         changed_files=tuple(changed_files),
+        default_base_branch=default_base_branch,
     )
 
 
@@ -156,7 +195,7 @@ def inspect_workspace(root: Path) -> WorkspaceResponse:
     snapshot = inspect_git(resolved_root)
     manifests = sorted(path.name for path in resolved_root.iterdir() if path.name in MANIFEST_NAMES)
     availability: dict[str, HandlerAvailability] = {
-        action.id: action.handler_status for action in list_actions()
+        action.id: action.handler_status for action in list_actions(resolved_root)
     }
     path_hash = sha256(str(resolved_root).encode()).hexdigest()
     revision = snapshot.revision
@@ -175,4 +214,6 @@ def inspect_workspace(root: Path) -> WorkspaceResponse:
         last_opened=datetime.now(UTC).isoformat(),
         manifests=manifests,
         handler_availability=availability,
+        default_base_branch=snapshot.default_base_branch,
+        changed_file_count=len(snapshot.changed_files),
     )

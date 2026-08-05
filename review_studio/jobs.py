@@ -1,18 +1,20 @@
 """Persisted bounded background job execution."""
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from time import perf_counter
-from typing import Literal, final, override
+from typing import Literal, cast, final, override
 from urllib.parse import urlparse
 from uuid import uuid4
 
 from anyio.to_thread import run_sync
 
+from review_studio.action_preview import COMMAND_ACTIONS, build_action_preview
 from review_studio.ai_context import build_ai_context, collect_action_evidence
 from review_studio.artifacts import render_review_markdown, write_artifact
 from review_studio.config import load_review_config
@@ -20,22 +22,27 @@ from review_studio.database import Database
 from review_studio.handlers.dispatch import execute_action
 from review_studio.handlers.models import (
     ActionRequest,
+    AnalysisSummary,
     ArtifactEvidence,
     HandlerBlocked,
     HandlerFailed,
     HandlerSucceeded,
 )
 from review_studio.providers import ProviderService, review_context
-from review_studio.registry import ACTION_SEEDS, action_status
+from review_studio.registry import ACTION_SEEDS
 from review_studio.repository import inspect_git, inspect_workspace
 from review_studio.schemas import (
     AIUsageResponse,
     ArtifactResponse,
+    ComparisonMode,
     JobEventResponse,
     JobResponse,
+    JsonScalar,
     JsonValue,
     RepositoryState,
+    ReviewContextResponse,
     ReviewFindingResponse,
+    ReviewLensResponse,
     ReviewSessionResponse,
 )
 
@@ -91,6 +98,209 @@ def _finding_thread_key(finding: object) -> str:
     title = " ".join(str(getattr(finding, "title", "")).lower().split())
     digest = sha256(f"{path}\0{rule}\0{title}".encode()).hexdigest()
     return f"thread-{digest[:20]}"
+
+
+def _metric_int(metrics: Mapping[str, JsonScalar], key: str) -> int:
+    value = metrics.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _metric_str(metrics: Mapping[str, JsonScalar], key: str) -> str | None:
+    value = metrics.get(key)
+    return value if isinstance(value, str) else None
+
+
+def _review_context(started: JobResponse, summary: AnalysisSummary) -> ReviewContextResponse:
+    """Build the orientation contract from handler-owned revision metrics."""
+    metrics = summary.metrics
+    github = started.action_id == "pr.analyze_github"
+    comparison_mode: ComparisonMode = "github_pr" if github else "base_branch"
+    metric_mode = _metric_str(metrics, "comparisonMode")
+    if not github and metric_mode in {"base_branch", "staged", "unstaged", "commit_range"}:
+        comparison_mode = cast("ComparisonMode", metric_mode)
+    return ReviewContextResponse(
+        source="github" if github else "local",
+        comparison_mode=comparison_mode,
+        title=_metric_str(metrics, "title"),
+        pr_number=_metric_int(metrics, "prNumber") or None,
+        url=_metric_str(metrics, "url"),
+        state=_metric_str(metrics, "state"),
+        base_ref=_metric_str(metrics, "baseRef"),
+        head_ref=_metric_str(metrics, "headRef"),
+        base_revision=(
+            _metric_str(metrics, "comparisonRevision")
+            or _metric_str(metrics, "baseRevision")
+            or started.repository_state.revision
+        ),
+        head_revision=(
+            _metric_str(metrics, "headRevision") or started.repository_state.revision
+        ),
+        additions=_metric_int(metrics, "remotePatchAdditions" if github else "additions"),
+        deletions=_metric_int(metrics, "remotePatchDeletions" if github else "deletions"),
+        changed_file_count=_metric_int(metrics, "remotePatchFiles" if github else "changedFiles"),
+        truncated=summary.diff_truncated,
+    )
+
+
+def _review_lenses(summary: AnalysisSummary) -> list[ReviewLensResponse]:
+    """Expose existing visual evidence through the shared lens contract."""
+    lenses: list[ReviewLensResponse] = []
+    for visualization in summary.visualizations:
+        kind = visualization.kind
+        lenses.append(
+            ReviewLensResponse(
+                id=visualization.id,
+                kind=kind,
+                title=visualization.title,
+                state="ready",
+                description=visualization.description,
+                data=visualization.model_dump(mode="json", by_alias=True),
+                provenance_sources=["bounded repository evidence"],
+                truncated=visualization.truncated,
+            )
+        )
+    severity_weights = {"critical": 10, "high": 7, "medium": 4, "low": 2, "info": 1}
+    severity_weights_json: dict[str, JsonValue] = dict(severity_weights)
+    risk_files: list[JsonValue] = []
+    for changed_file in summary.files:
+        file_findings = [
+            finding for finding in summary.findings if finding.path == changed_file.path
+        ]
+        score = sum(severity_weights.get(finding.severity, 0) for finding in file_findings)
+        risk_files.append(
+            {
+                "path": changed_file.path,
+                "status": changed_file.status,
+                "additions": changed_file.additions,
+                "deletions": changed_file.deletions,
+                "findingCount": len(file_findings),
+                "riskScore": score,
+                "findingIds": [finding.id for finding in file_findings],
+            }
+        )
+    finding_counts_by_severity: dict[str, JsonValue] = {
+        severity: sum(1 for finding in summary.findings if finding.severity == severity)
+        for severity in severity_weights
+    }
+    finding_counts_by_category: dict[str, JsonValue] = {
+        category: sum(1 for finding in summary.findings if finding.category == category)
+        for category in sorted({finding.category for finding in summary.findings})
+    }
+    dependency_graph = summary.dependency_graph
+    if dependency_graph is not None:
+        dependency_state = (
+            "partial"
+            if dependency_graph.truncated
+            or dependency_graph.unresolved_specifiers
+            or dependency_graph.unsupported_files
+            else "ready"
+        )
+        dependency_reason = None
+        if dependency_state == "partial":
+            dependency_reason = (
+                "Some imports could not be resolved or the bounded source scan was truncated."
+            )
+        dependency_lens = ReviewLensResponse(
+            id="dependency-map",
+            kind="dependency_graph",
+            title="Dependency map",
+            state=dependency_state,
+            description=(
+                "Internal Python and JavaScript/TypeScript imports resolved from repository "
+                "source text; external packages are intentionally omitted."
+            ),
+            data=dependency_graph.model_dump(mode="json", by_alias=True),
+            provenance_sources=["bounded repository source evidence", "static import resolution"],
+            truncated=dependency_graph.truncated,
+            reason=dependency_reason,
+        )
+    else:
+        dependency_lens = ReviewLensResponse(
+            id="dependency-map",
+            kind="dependency_graph",
+            title="Dependency map",
+            state="unavailable",
+            description=(
+                "Dependency edges are not inferred from file proximity; a typed import graph "
+                "for the remote source revision is required before this lens can render."
+            ),
+            reason="REMOTE_SOURCE_SNAPSHOT_REQUIRED",
+        )
+    coverage_overlay = summary.coverage_overlay
+    if coverage_overlay is not None:
+        coverage_state = "partial" if coverage_overlay.truncated else "ready"
+        coverage_reason = None
+        if coverage_overlay.changed_lines == 0:
+            coverage_state = "partial"
+            coverage_reason = (
+                "No changed-line entries were present in the captured coverage report."
+            )
+        coverage_lens = ReviewLensResponse(
+            id="coverage-overlay",
+            kind="coverage_overlay",
+            title="Coverage overlay",
+            state=coverage_state,
+            description=(
+                "Per-line executable coverage from a report captured with the same repository "
+                "evidence snapshot; changed-line coverage is shown separately."
+            ),
+            data=coverage_overlay.model_dump(mode="json", by_alias=True),
+            provenance_sources=["LCOV/Cobertura report", "parsed diff", "worktree digest"],
+            truncated=coverage_overlay.truncated,
+            reason=coverage_reason,
+        )
+    else:
+        coverage_lens = ReviewLensResponse(
+            id="coverage-overlay",
+            kind="coverage_overlay",
+            title="Coverage overlay",
+            state="unavailable",
+            description=(
+                "Coverage is not shown as a line overlay until an approved coverage analyzer "
+                "returns per-line evidence bound to the captured worktree snapshot."
+            ),
+            reason="COVERAGE_ANALYSIS_REQUIRED",
+        )
+    lenses.extend(
+        [
+            ReviewLensResponse(
+                id="risk-heatmap",
+                kind="heatmap",
+                title="Risk heatmap",
+                state="ready",
+                description=(
+                    "Per-file change volume and normalized finding severity; this is a review "
+                    "prioritization signal, not a defect probability."
+                ),
+                data={
+                    "files": risk_files,
+                    "severityWeights": severity_weights_json,
+                },
+                provenance_sources=["parsed diff", "normalized review findings"],
+                source_finding_ids=[finding.id for finding in summary.findings],
+            ),
+            ReviewLensResponse(
+                id="finding-landscape",
+                kind="table",
+                title="Finding landscape",
+                state="ready",
+                description=(
+                    "Finding counts grouped by severity and category from the completed local "
+                    "analyzers."
+                ),
+                data={
+                    "total": len(summary.findings),
+                    "bySeverity": finding_counts_by_severity,
+                    "byCategory": finding_counts_by_category,
+                },
+                provenance_sources=["normalized review findings"],
+                source_finding_ids=[finding.id for finding in summary.findings],
+            ),
+            coverage_lens,
+            dependency_lens,
+        ]
+    )
+    return lenses
 
 
 def _render_ai_summary_markdown(
@@ -172,7 +382,8 @@ class JobService:
 
     async def initialize(self) -> None:
         """Recover honest terminal state after an application restart."""
-        await self._database.mark_interrupted_jobs()
+        workspace_id = inspect_workspace(self._workspace_root).id
+        await self._database.mark_interrupted_jobs(workspace_id)
 
     def set_concurrency(self, concurrency: int) -> None:
         """Apply a bounded concurrency limit to subsequently scheduled work."""
@@ -300,9 +511,6 @@ class JobService:
     async def _run(self, queued: JobResponse) -> None:
         try:
             async with self._semaphore:
-                if action_status(queued.action_id) != "ready":
-                    _ = await self._block(queued, "UNAVAILABLE", "The action is not configured.")
-                    return
                 _ = await self._execute_ready(queued)
         except asyncio.CancelledError:
             raise
@@ -324,6 +532,45 @@ class JobService:
         await self._record(started, Transition("Local handler started", event_type="progress"))
         if queued.action_id in {"workspace.inspect", "workspace.git_status"}:
             return await self._complete_workspace(started)
+
+        if queued.action_id in COMMAND_ACTIONS:
+            try:
+                preview = await run_sync(
+                    build_action_preview,
+                    self._workspace_root,
+                    queued.action_id,
+                    queued.input,
+                )
+            except ValueError as error:
+                return await self._block_started(
+                    started,
+                    HandlerBlocked(
+                        code="COMMAND_PREVIEW_UNAVAILABLE",
+                        message=str(error),
+                        messages=("Repository command discovery failed",),
+                    ),
+                )
+            supplied_digest = queued.input.get("confirmationDigest")
+            if (
+                queued.input.get("confirmed") is not True
+                or supplied_digest != preview.confirmation_digest
+            ):
+                return await self._block_started(
+                    started,
+                    HandlerBlocked(
+                        code=(
+                            "STALE_COMMAND_PREVIEW"
+                            if supplied_digest
+                            else "EXECUTION_CONFIRMATION_REQUIRED"
+                        ),
+                        message=(
+                            "The command preview is stale; rebuild it against the current workspace."  # noqa: E501
+                            if supplied_digest
+                            else "Confirm the exact command preview before execution."
+                        ),
+                        messages=("Execution gate checked the command preview",),
+                    ),
+                )
 
         outcome = await run_sync(
             execute_action,
@@ -657,7 +904,7 @@ class JobService:
     ) -> JobResponse:
         summary = succeeded.summary
         review_id: str | None = None
-        if started.action_id in {"pr.analyze_local", "review.run_full"}:
+        if started.action_id in {"pr.analyze_local", "pr.analyze_github", "review.run_full"}:
             review_id = f"review-{uuid4().hex}"
             summary = summary.model_copy(update={"review_session_id": review_id})
             previous = await self._database.get_latest_review(
@@ -669,7 +916,6 @@ class JobService:
                     key = prior.payload.get("threadKey")
                     if isinstance(key, str):
                         prior_by_thread[key] = prior
-            base_revision = summary.metrics.get("comparisonRevision")
             persisted_findings: list[ReviewFindingResponse] = []
             triage_reopened = 0
             triage_carried = 0
@@ -710,24 +956,25 @@ class JobService:
                         }
                     }
                 )
+            review_context = _review_context(started, summary)
             review = ReviewSessionResponse(
                 id=review_id,
                 job_id=started.id,
                 workspace_id=started.workspace_id,
                 action_id=started.action_id,
-                base_revision=(
-                    base_revision
-                    if isinstance(base_revision, str)
-                    else started.repository_state.revision
-                ),
-                head_revision=started.repository_state.revision,
+                base_revision=review_context.base_revision,
+                head_revision=review_context.head_revision,
                 worktree_digest=started.repository_state.worktree_digest,
                 stale=False,
                 created_at=datetime.now(UTC).isoformat(),
                 summary=summary.model_dump(mode="json", by_alias=True),
                 findings=persisted_findings,
+                schema_version=2,
+                context=review_context,
+                files=list(summary.files),
+                lenses=_review_lenses(summary),
             )
-            if started.action_id in {"pr.analyze_local", "review.run_full"}:
+            if started.action_id in {"pr.analyze_local", "pr.analyze_github", "review.run_full"}:
                 markdown = render_review_markdown(review)
                 artifact = write_artifact(
                     self._artifact_root,

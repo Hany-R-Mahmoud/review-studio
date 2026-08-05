@@ -3,10 +3,10 @@ import subprocess
 import time
 import urllib.error
 from pathlib import Path
+from typing import cast
 
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import TypeAdapter
 from review_studio import providers
 from review_studio.ai_context import build_ai_context, collect_action_evidence
 from review_studio.api import create_app
@@ -386,9 +386,8 @@ def test_context_preview_fallback_and_usage_ledger_work_end_to_end(
             },
         )
         job = wait_for_job(client, JobResponse.model_validate_json(queued.content).id)
-        usage = TypeAdapter(list[AIUsageResponse]).validate_json(
-            client.get("/api/ai/usage").content
-        )
+        usage_payload = cast("dict[str, list[object]]", client.get("/api/ai/usage").json())
+        usage = [AIUsageResponse.model_validate(item) for item in usage_payload["items"]]
 
     assert unsafe_preview.status_code == 422
     assert preview.provider_id == "primary"

@@ -4,7 +4,12 @@ import re
 from hashlib import sha256
 from typing import Final
 
-from review_studio.handlers.context import RepositoryEvidence
+from review_studio.handlers.context import (
+    MAX_PATCH_CHARS,
+    RepositoryEvidence,
+    build_changed_files,
+    build_dependency_graph,
+)
 from review_studio.handlers.models import (
     ActionRequest,
     AnalysisDetails,
@@ -16,6 +21,9 @@ from review_studio.handlers.models import (
 )
 
 MAX_FINDINGS: Final[int] = 100
+DIFF_REVIEW_ACTIONS: Final[frozenset[str]] = frozenset(
+    {"pr.analyze_local", "pr.analyze_github", "review.run_full"}
+)
 
 
 def _default_rule_id(category: str, title: str) -> str:
@@ -75,6 +83,22 @@ def complete_action(
         outputs=list(details.outputs),
         artifacts=list(details.artifacts),
         visualizations=list(details.visualizations),
+        files=(
+            list(build_changed_files(evidence.diff))
+            if request.action_id in DIFF_REVIEW_ACTIONS
+            else []
+        ),
+        dependency_graph=(
+            build_dependency_graph(evidence)
+            if request.action_id in {"pr.analyze_local", "review.run_full"}
+            else details.dependency_graph
+        ),
+        coverage_overlay=details.coverage_overlay,
+        diff_truncated=(
+            len(evidence.diff.patch) >= MAX_PATCH_CHARS
+            if request.action_id in DIFF_REVIEW_ACTIONS
+            else False
+        ),
         provenance=AnalysisProvenance(
             handler=f"review-studio/{request.action_id}@1",
             workspace=str(evidence.root),

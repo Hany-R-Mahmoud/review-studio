@@ -48,6 +48,8 @@ Review Studio is an evidence workspace, not an autonomous merge approval. **Anal
 
 The **Visualize PR Changes** action renders a bounded changed-file topology graph in the dashboard. Directory nodes are connected to the files they contain; link lines are directory-membership evidence, not inferred code dependencies. Node size reflects the file's additions plus deletions. Treat the graph as change navigation evidence, not as a semantic dependency or correctness claim.
 
+The **PR Review & Visuals** pack is also a dedicated local workspace. It keeps the review orientation (base/head, revision, file and line counts) visible while showing a changed-file tree, parsed unified-diff hunks, topology, risk/finding lenses, typed internal Python/JavaScript/TypeScript dependency edges, and per-line coverage when a bounded report is present. Findings, provenance, a checklist, and local summary/comment drafts remain in the same surface. Drafts autosave with optimistic versions in SQLite; they are never sent to GitHub. Remote-only source snapshots and missing coverage reports remain explicitly unavailable instead of being inferred.
+
 The **Analyze GitHub PR** action reads pull-request metadata and a bounded remote patch through the opt-in GitHub CLI adapter—title, state, URL, file count, line counts, changed paths, and changed-line evidence. It does not post comments, create statuses, or write to GitHub. Use **Analyze Current Diff** when reviewing local uncommitted changes.
 
 ### Repository review policy

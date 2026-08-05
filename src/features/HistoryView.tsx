@@ -6,13 +6,15 @@ import type { Job } from '../types';
 interface HistoryViewProps {
   jobs: Job[];
   onSelectJob: (id: string) => void;
+  hasMore?: boolean;
+  onLoadMore?: () => void;
 }
 
-export function HistoryView({ jobs, onSelectJob }: HistoryViewProps) {
+export function HistoryView({ jobs, onSelectJob, hasMore = false, onLoadMore }: HistoryViewProps) {
   const [query, setQuery] = useState('');
   const filteredJobs = jobs.filter((job) => {
     const search = query.trim().toLowerCase();
-    return !search || job.id.toLowerCase().includes(search) || job.actionId.includes(search);
+    return !search || job.id.toLowerCase().includes(search) || job.actionId.toLowerCase().includes(search);
   });
 
   return (
@@ -58,6 +60,7 @@ export function HistoryView({ jobs, onSelectJob }: HistoryViewProps) {
           ))}
         </div>
       )}
+      {hasMore && <button className="button history-load-more" onClick={onLoadMore}>Load more history</button>}
     </section>
   );
 }

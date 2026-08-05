@@ -7,7 +7,14 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import Field
 
-from review_studio.schemas import ApiModel, JsonScalar, JsonValue
+from review_studio.schemas import (
+    ApiModel,
+    ChangedFileResponse,
+    CoverageOverlayResponse,
+    DependencyGraphResponse,
+    JsonScalar,
+    JsonValue,
+)
 
 if TYPE_CHECKING:
     from review_studio.handlers.context import RepositoryEvidence
@@ -117,6 +124,10 @@ class AnalysisSummary(ApiModel):
     outputs: list[str]
     artifacts: list[ArtifactEvidence] = Field(default_factory=list)
     visualizations: list[ChangeTopologyVisualization] = Field(default_factory=list)
+    files: list[ChangedFileResponse] = Field(default_factory=list)
+    dependency_graph: DependencyGraphResponse | None = None
+    coverage_overlay: CoverageOverlayResponse | None = None
+    diff_truncated: bool = False
     review_session_id: str | None = None
     provenance: AnalysisProvenance
 
@@ -131,6 +142,8 @@ class AnalysisDetails:
     outputs: tuple[str, ...] = ()
     artifacts: tuple[ArtifactEvidence, ...] = ()
     visualizations: tuple[ChangeTopologyVisualization, ...] = ()
+    dependency_graph: DependencyGraphResponse | None = None
+    coverage_overlay: CoverageOverlayResponse | None = None
     sources: tuple[str, ...] = ()
     completeness: Completeness = "complete"
     network_used: bool = False
@@ -167,7 +180,7 @@ class ProviderRuntime:
     kind: Literal["openai", "anthropic", "openai_compatible"]
     endpoint: str
     model: str
-    api_key: str
+    api_key: str | None
 
 
 @dataclass(frozen=True, slots=True)

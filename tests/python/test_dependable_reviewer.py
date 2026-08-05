@@ -4,13 +4,14 @@ import time
 import urllib.error
 from email.message import Message
 from pathlib import Path
+from typing import cast
 
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import TypeAdapter
 from review_studio import providers
 from review_studio.api import create_app
 from review_studio.config import load_review_config
+from review_studio.handlers.context import build_dependency_graph, collect_repository_evidence
 from review_studio.handlers.github import parse_pull_request_patch
 from review_studio.handlers.models import AnalysisSummary, ProviderRuntime
 from review_studio.schemas import (
@@ -66,6 +67,55 @@ def test_openai_compatible_endpoint_accepts_base_or_full_route() -> None:
     assert headers["accept"] == "application/json"
 
 
+def test_keyless_openai_compatible_provider_is_loopback_only(tmp_path: Path) -> None:
+    runtime = ProviderRuntime(
+        id="local",
+        kind="openai_compatible",
+        endpoint="http://127.0.0.1:11434/v1",
+        model="local-model",
+        api_key=None,
+    )
+
+    url, headers, _ = providers._request_payload(  # pyright: ignore[reportPrivateUsage]
+        runtime, "CONNECTED", validation=True
+    )
+
+    assert url == "http://127.0.0.1:11434/v1/chat/completions"
+    assert "authorization" not in headers
+
+    workspace = tmp_path / "repo"
+    make_workspace(workspace)
+    application = create_app(
+        workspace_root=workspace,
+        database_path=tmp_path / "review-studio.sqlite3",
+        credential_store=MemoryCredentials(),
+    )
+    with TestClient(application) as client:
+        remote = client.put(
+            "/api/providers/local",
+            json={
+                "kind": "openai_compatible",
+                "endpoint": "http://example.test/v1",
+                "model": "local-model",
+                "authMode": "none",
+            },
+        )
+        local = client.put(
+            "/api/providers/local",
+            json={
+                "kind": "openai_compatible",
+                "endpoint": "http://127.0.0.1:11434/v1",
+                "model": "local-model",
+                "authMode": "none",
+            },
+        )
+
+    assert remote.status_code == 422
+    assert local.status_code == 200
+    assert local.json()["authMode"] == "none"
+    assert local.json()["hasCredential"] is False
+
+
 def test_repository_review_policy_loads_bounded_rules_and_ignores(tmp_path: Path) -> None:
     workspace = tmp_path / "repo"
     workspace.mkdir()
@@ -112,6 +162,37 @@ def test_pull_request_patch_parser_preserves_changed_lines_and_counts() -> None:
     assert evidence.additions == 1
     assert evidence.deletions == 1
     assert evidence.changed_lines == (("src/main.ts", (2,)),)
+
+
+def test_dependency_graph_resolves_internal_python_and_typescript_imports(tmp_path: Path) -> None:
+    workspace = tmp_path / "repo"
+    make_workspace(workspace)
+    source = workspace / "src"
+    source.mkdir()
+    _ = (source / "main.ts").write_text(
+        """import { helper } from './helper';
+import React from 'react';
+export { helper } from './helper';
+""",
+        encoding="utf-8",
+    )
+    _ = (source / "helper.ts").write_text("export const helper = () => 42;\n", encoding="utf-8")
+    package = workspace / "review_studio"
+    package.mkdir()
+    _ = (package / "__init__.py").write_text("", encoding="utf-8")
+    _ = (package / "entry.py").write_text(
+        "from . import helper\nfrom pathlib import Path\n", encoding="utf-8"
+    )
+    _ = (package / "helper.py").write_text("VALUE = 42\n", encoding="utf-8")
+
+    graph = build_dependency_graph(collect_repository_evidence(workspace))
+
+    assert {edge.target for edge in graph.edges} >= {
+        "file:src/helper.ts",
+        "file:review_studio/helper.py",
+    }
+    assert any(edge.kind == "re_export" for edge in graph.edges)
+    assert "react" not in graph.unresolved_specifiers
 
 
 def make_workspace(root: Path) -> None:
@@ -398,7 +479,8 @@ def test_review_persists_reloads_becomes_stale_and_creates_audited_files(tmp_pat
         )
         artifact = ArtifactResponse.model_validate_json(artifact_response.content)
         download = client.get(f"/api/artifacts/{artifact.id}/download")
-        jobs = TypeAdapter(list[JobResponse]).validate_json(client.get("/api/jobs").content)
+        jobs_payload = cast("dict[str, list[object]]", client.get("/api/jobs").json())
+        jobs = [JobResponse.model_validate(item) for item in jobs_payload["items"]]
 
     assert initial.json()["stale"] is False
     assert artifact_response.status_code == 200
@@ -430,7 +512,7 @@ def test_review_persists_reloads_becomes_stale_and_creates_audited_files(tmp_pat
     assert reloaded.json()["stale"] is True
     connection = sqlite3.connect(database)
     try:
-        assert connection.execute("PRAGMA user_version").fetchone() == (3,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (5,)
     finally:
         connection.close()
 

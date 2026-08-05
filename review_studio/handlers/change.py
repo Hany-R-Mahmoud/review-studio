@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal, cast
 
 from review_studio.artifacts import write_artifact
 from review_studio.handlers.common import complete_action, make_finding
@@ -26,6 +26,7 @@ from review_studio.repository import inspect_git, run_git
 SENSITIVE_PARTS: Final[frozenset[str]] = frozenset(
     {"auth", "credential", "migration", "payment", "security", "token"}
 )
+type LocalComparisonMode = Literal["base_branch", "staged", "unstaged", "commit_range"]
 
 
 def _directory_for(path: str) -> str:
@@ -40,13 +41,28 @@ class ComparisonBase:
 
     branch: str
     revision: str
+    mode: Literal["base_branch", "staged", "unstaged", "commit_range"] = "base_branch"
 
 
-def _resolve_comparison_base(
+def _resolve_comparison_base(  # noqa: C901, PLR0911 - validates bounded comparison modes
     workspace_root: Path,
     request: ActionRequest,
 ) -> ComparisonBase | HandlerBlocked:
     """Resolve optional input into a safe Git merge-base revision."""
+    mode = request.input_data.get("comparisonMode", "base_branch")
+    if mode not in {"base_branch", "staged", "unstaged", "commit_range"}:
+        return HandlerBlocked(
+            code="INVALID_ACTION_INPUT",
+            message="Comparison mode must be base_branch, staged, unstaged, or commit_range.",
+            messages=("Comparison mode validation failed",),
+        )
+    mode = cast("LocalComparisonMode", mode)
+    if mode in {"staged", "unstaged"}:
+        return ComparisonBase(
+            branch="index" if mode == "staged" else "worktree",
+            revision="HEAD",
+            mode=mode,
+        )
     match request.input_data.get("baseBranch"):
         case None:
             branch = ""
@@ -59,7 +75,7 @@ def _resolve_comparison_base(
                 messages=("Base branch validation failed",),
             )
     if not branch:
-        return ComparisonBase(branch="HEAD", revision="HEAD")
+        return ComparisonBase(branch="HEAD", revision="HEAD", mode=mode)
     if branch.startswith("-"):
         return HandlerBlocked(
             code="INVALID_ACTION_INPUT",
@@ -80,7 +96,30 @@ def _resolve_comparison_base(
             message=f"Git could not resolve base branch {branch} against HEAD.",
             messages=("Base branch syntax validated", "Merge base resolution failed"),
         )
-    return ComparisonBase(branch=branch, revision=merge_base.stdout.strip())
+    if mode == "commit_range":
+        head = request.input_data.get("headRevision", "HEAD")
+        if not isinstance(head, str) or not head.strip() or head.startswith("-"):
+            return HandlerBlocked(
+                code="INVALID_ACTION_INPUT",
+                message="Commit-range head must be a safe Git revision.",
+                messages=("Commit-range validation failed",),
+            )
+        verified = run_git(
+            workspace_root,
+            ["rev-parse", "--verify", f"{head.strip()}^{{commit}}"],
+        )
+        if verified is None or verified.returncode != 0 or not verified.stdout.strip():
+            return HandlerBlocked(
+                code="COMMIT_RANGE_NOT_FOUND",
+                message="Git could not resolve the requested commit-range head.",
+                messages=("Commit-range base validated", "Commit-range head resolution failed"),
+            )
+        return ComparisonBase(
+            branch=f"{branch}..{head.strip()}",
+            revision=f"{merge_base.stdout.strip()}..{head.strip()}",
+            mode=mode,
+        )
+    return ComparisonBase(branch=branch, revision=merge_base.stdout.strip(), mode=mode)
 
 
 def analyze_local(request: ActionRequest) -> HandlerOutcome:
@@ -98,7 +137,9 @@ def analyze_local(request: ActionRequest) -> HandlerOutcome:
             return comparison
         case ComparisonBase():
             evidence = request.evidence or collect_repository_evidence(
-                request.workspace_root, diff_base=comparison.revision
+                request.workspace_root,
+                diff_base=comparison.revision,
+                diff_mode=comparison.mode,
             )
     changed = evidence.diff.changed_files
     sensitive = tuple(
@@ -161,6 +202,7 @@ def analyze_local(request: ActionRequest) -> HandlerOutcome:
                 "testFilesChanged": len(test_changes),
                 "baseBranch": comparison.branch,
                 "comparisonRevision": comparison.revision,
+                "comparisonMode": comparison.mode,
                 "aiFindings": 0,
                 "aiEnhancementFailed": False,
             },

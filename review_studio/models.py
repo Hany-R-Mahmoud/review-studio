@@ -44,6 +44,7 @@ class ProviderRecord(Base):
     status: Mapped[str] = mapped_column(String(32), index=True)
     is_default: Mapped[bool] = mapped_column(Boolean, default=False)
     has_credential: Mapped[bool] = mapped_column(Boolean, default=False)
+    auth_mode: Mapped[str] = mapped_column(String(16), default="api_key")
     validated_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
     status_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
@@ -85,6 +86,19 @@ class FindingRecord(Base):
     status: Mapped[str] = mapped_column(String(24), index=True)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     payload: Mapped[str] = mapped_column(Text)
+
+
+class ReviewDraftRecord(Base):
+    """Versioned local authoring state for one review."""
+
+    __tablename__: str = "review_drafts"
+    __table_args__: tuple[UniqueConstraint] = (UniqueConstraint("review_id"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    review_id: Mapped[str] = mapped_column(ForeignKey("reviews.id", ondelete="CASCADE"), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    payload: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[str] = mapped_column(String(40), index=True)
 
 
 class ArtifactRecord(Base):

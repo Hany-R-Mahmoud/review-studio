@@ -35,6 +35,10 @@ export function JobDetail({ job, backLabel, onBack, onCancel, onRetry }: JobDeta
   const [events, setEvents] = useState<JobEvent[]>([]);
   const [review, setReview] = useState<PersistedReview | null>(null);
   const [artifactMessage, setArtifactMessage] = useState<string | null>(null);
+  const [mutationError, setMutationError] = useState<string | null>(null);
+  const [mutationBusy, setMutationBusy] = useState<string | null>(null);
+  const [dismissTarget, setDismissTarget] = useState<string | null>(null);
+  const [dismissReason, setDismissReason] = useState('');
   const [filters, setFilters] = useState({ severity: '', category: '', confidence: '', verification: '', file: '', status: '' });
   const parsedSummary = analysisSummarySchema.safeParse(job?.summary);
   const analysis = parsedSummary.success ? parsedSummary.data : undefined;
@@ -67,21 +71,29 @@ export function JobDetail({ job, backLabel, onBack, onCancel, onRetry }: JobDeta
 
   const createReviewFile = async (saveToWorkspace: boolean) => {
     if (!analysis?.reviewSessionId) return;
-    const artifact = await api.createReviewFile(analysis.reviewSessionId, saveToWorkspace);
-    setArtifactMessage(saveToWorkspace ? `Workspace copy created: ${artifact.name}` : `Review file created: ${artifact.name}`);
-    if (!saveToWorkspace) window.location.assign(`/api/artifacts/${encodeURIComponent(artifact.id)}/download`);
+    setMutationBusy('artifact'); setMutationError(null);
+    try {
+      const artifact = await api.createReviewFile(analysis.reviewSessionId, saveToWorkspace);
+      setArtifactMessage(saveToWorkspace ? `Workspace copy created: ${artifact.name}` : `Review file created: ${artifact.name}`);
+      if (!saveToWorkspace) window.location.assign(`/api/artifacts/${encodeURIComponent(artifact.id)}/download`);
+    } catch (error: unknown) {
+      setMutationError(error instanceof Error ? error.message : 'Review file creation failed.');
+    } finally { setMutationBusy(null); }
   };
 
-  const triageFinding = async (findingId: string, status: 'dismissed' | 'reopened') => {
+  const triageFinding = async (findingId: string, status: 'dismissed' | 'reopened', reason?: string) => {
     if (!review) return;
-    const reason = status === 'dismissed'
-      ? window.prompt('Local dismissal reason (stored with this review):') ?? undefined
-      : undefined;
-    const updated = await api.updateFinding(review.id, findingId, status, reason);
-    setReview((current) => current ? {
-      ...current,
-      findings: current.findings.map((finding) => finding.id === findingId ? updated : finding),
-    } : current);
+    if (status === 'dismissed' && !reason?.trim()) return;
+    setMutationBusy(`finding:${findingId}`); setMutationError(null);
+    try {
+      const updated = await api.updateFinding(review.id, findingId, status, reason);
+      setReview((current) => current ? {
+        ...current,
+        findings: current.findings.map((finding) => finding.id === findingId ? updated : finding),
+      } : current);
+    } catch (error: unknown) {
+      setMutationError(error instanceof Error ? error.message : 'Finding update failed.');
+    } finally { setMutationBusy(null); }
   };
 
   if (!job) {
@@ -130,6 +142,7 @@ export function JobDetail({ job, backLabel, onBack, onCancel, onRetry }: JobDeta
           </div>
         </section>
       )}
+      {mutationError && <p className="error-banner" role="alert">{mutationError}</p>}
 
       {analysis && (
         <section className="evidence-panel">
@@ -174,8 +187,8 @@ export function JobDetail({ job, backLabel, onBack, onCancel, onRetry }: JobDeta
                     {review && (() => {
                       const persisted = review.findings.find((item) => item.id === finding.id);
                       return persisted?.status === 'dismissed'
-                        ? <button className="text-button" onClick={() => void triageFinding(finding.id, 'reopened')}>Reopen finding</button>
-                        : <button className="text-button" onClick={() => void triageFinding(finding.id, 'dismissed')}>Dismiss locally</button>;
+                        ? <button className="text-button" disabled={mutationBusy !== null} onClick={() => void triageFinding(finding.id, 'reopened')}>Reopen finding</button>
+                        : <button className="text-button" disabled={mutationBusy !== null} onClick={() => { setDismissTarget(finding.id); setDismissReason(''); }}>Dismiss locally</button>;
                     })()}
                   </li>
                 ))}
@@ -187,8 +200,8 @@ export function JobDetail({ job, backLabel, onBack, onCancel, onRetry }: JobDeta
           )}
           {analysis.reviewSessionId && (
             <div className="report-downloads" aria-label="Review file actions">
-              <button className="button button--primary" onClick={() => void createReviewFile(false)}><Download aria-hidden="true" /> Download review Markdown</button>
-              <button className="button" onClick={() => void createReviewFile(true)}><FileText aria-hidden="true" /> Save copy to workspace</button>
+              <button className="button button--primary" disabled={mutationBusy !== null} onClick={() => void createReviewFile(false)}><Download aria-hidden="true" /> Download review Markdown</button>
+              <button className="button" disabled={mutationBusy !== null} onClick={() => void createReviewFile(true)}><FileText aria-hidden="true" /> Save copy to workspace</button>
             </div>
           )}
           {artifactMessage && <p className="availability-note" role="status">{artifactMessage}</p>}
@@ -265,6 +278,7 @@ export function JobDetail({ job, backLabel, onBack, onCancel, onRetry }: JobDeta
           </ol>
         )}
       </section>
+      {dismissTarget && <div className="dialog-backdrop" role="presentation"><section className="quick-dialog" role="dialog" aria-modal="true" aria-labelledby="job-dismiss-title"><h2 id="job-dismiss-title">Dismiss finding</h2><p>A reason is required and will be stored with this local review.</p><label className="action-input"><span>Reason</span><textarea autoFocus value={dismissReason} onChange={(event) => setDismissReason(event.target.value)} /></label><div className="dialog-actions"><button className="button" onClick={() => setDismissTarget(null)}>Cancel</button><button className="button button--primary" disabled={!dismissReason.trim() || mutationBusy !== null} onClick={() => { const target = dismissTarget; setDismissTarget(null); void triageFinding(target, 'dismissed', dismissReason.trim()); }}>Dismiss finding</button></div></section></div>}
     </div>
   );
 }

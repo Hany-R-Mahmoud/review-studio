@@ -129,15 +129,37 @@ def test_registered_analysis_actions_have_live_handlers(tmp_path: Path) -> None:
         response = client.get("/api/actions")
         actions = TypeAdapter(list[ActionResponse]).validate_json(response.content)
 
-    # Then: the analysis actions are executable production handlers.
+    # Then: capability truth reflects the fixture's available evidence and adapters.
     live_actions = [
         action
         for action in actions
         if action.id not in {"workspace.inspect", "workspace.git_status"}
     ]
     assert len(live_actions) == LIVE_ANALYSIS_ACTION_COUNT
-    assert all(action.handler_available is True for action in live_actions)
-    assert all(action.handler_status == "ready" for action in live_actions)
+    unavailable = {
+        action.id: (action.handler_status, action.availability_reason)
+        for action in live_actions
+        if not action.handler_available
+    }
+    assert unavailable == {
+        "pr.analyze_github": (
+            "unconfigured_live",
+            "Network access is disabled for the GitHub adapter.",
+        ),
+        "runtime.import_logs": (
+            "missing_prereq",
+            "No bounded .log or .txt runtime source was discovered.",
+        ),
+        "runtime.explain_cluster": (
+            "missing_prereq",
+            "No bounded .log or .txt runtime source was discovered.",
+        ),
+    }
+    assert all(
+        action.handler_status == "ready"
+        for action in live_actions
+        if action.id not in unavailable
+    )
 
 
 def test_local_diff_analysis_returns_structured_evidence(tmp_path: Path) -> None:
@@ -161,6 +183,12 @@ def test_local_diff_analysis_returns_structured_evidence(tmp_path: Path) -> None
     assert summary.schema_version == 2
     assert summary.action_id == "pr.analyze_local"
     assert summary.metrics["changedFiles"] == 1
+    assert (
+        next(file.status for file in summary.files if file.path == "src/payment.ts")
+        == "modified"
+    )
+    assert summary.dependency_graph is not None
+    assert any(edge.target == "file:src/payment.ts" for edge in summary.dependency_graph.edges)
 
 
 def test_full_review_writes_evidence_markdown_and_excludes_generated_bundles(
@@ -495,6 +523,9 @@ def test_coverage_analysis_reads_bounded_lcov_artifact(tmp_path: Path) -> None:
     assert job.status == "succeeded"
     assert summary.metrics["linesFound"] == 2
     assert summary.metrics["lineCoveragePercent"] == 50.0
+    assert summary.coverage_overlay is not None
+    assert summary.coverage_overlay.changed_lines == 2
+    assert summary.coverage_overlay.changed_lines_covered == 1
 
 
 def test_coverage_analysis_reads_cobertura_xml_artifact(tmp_path: Path) -> None:
@@ -520,6 +551,8 @@ def test_coverage_analysis_reads_cobertura_xml_artifact(tmp_path: Path) -> None:
     summary = AnalysisSummary.model_validate(job.summary)
     assert summary.metrics["linesFound"] == 2
     assert summary.metrics["lineCoveragePercent"] == 50.0
+    assert summary.coverage_overlay is not None
+    assert summary.coverage_overlay.changed_lines == 2
 
 
 def test_runtime_cluster_redacts_log_credentials(tmp_path: Path) -> None:

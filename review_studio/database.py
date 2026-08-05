@@ -1,9 +1,11 @@
 """Async SQLite persistence for jobs and ordered events."""
 
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast, final
+from uuid import uuid4
 
-from sqlalchemy import select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -19,6 +21,7 @@ from review_studio.models import (
     FindingRecord,
     JobRecord,
     ProviderRecord,
+    ReviewDraftRecord,
     ReviewRecord,
     SettingRecord,
 )
@@ -29,9 +32,13 @@ from review_studio.schemas import (
     ArtifactResponse,
     JobEventResponse,
     JobResponse,
+    ProviderAuthMode,
     ProviderKind,
     ProviderResponse,
     ProviderStatus,
+    ReviewComparisonResponse,
+    ReviewDraftPatchRequest,
+    ReviewDraftResponse,
     ReviewFindingResponse,
     ReviewSessionResponse,
 )
@@ -54,7 +61,7 @@ class Database:
         )
 
     async def initialize(self) -> None:
-        """Apply the idempotent version-three local schema migration."""
+        """Apply the idempotent version-five local schema migration."""
         async with self._engine.begin() as connection:
             _ = await connection.exec_driver_sql("PRAGMA journal_mode = WAL")
             _ = await connection.exec_driver_sql("PRAGMA synchronous = NORMAL")
@@ -62,7 +69,16 @@ class Database:
                 f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_SECONDS * 1000}"
             )
             await connection.run_sync(Base.metadata.create_all)
-            _ = await connection.exec_driver_sql("PRAGMA user_version = 3")
+            columns = await connection.exec_driver_sql("PRAGMA table_info(providers)")
+            provider_columns = {row[1] for row in columns.fetchall()}
+            if "auth_mode" not in provider_columns:
+                _ = await connection.exec_driver_sql(
+                    "ALTER TABLE providers ADD COLUMN auth_mode VARCHAR(16) NOT NULL DEFAULT 'api_key'"  # noqa: E501
+                )
+            _ = await connection.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS ix_jobs_workspace_queued_id ON jobs (workspace_id, queued_at DESC, id DESC)"  # noqa: E501
+            )
+            _ = await connection.exec_driver_sql("PRAGMA user_version = 5")
 
     async def dispose(self) -> None:
         """Release database resources."""
@@ -89,17 +105,54 @@ class Database:
                 record.payload = payload
             await session.commit()
 
-    async def get_job(self, job_id: str) -> JobResponse | None:
-        """Load one job by ID."""
+    async def get_job(self, job_id: str, workspace_id: str | None = None) -> JobResponse | None:
+        """Load one job by ID, optionally enforcing workspace ownership."""
         async with self._sessions() as session:
-            record = await session.get(JobRecord, job_id)
+            query = select(JobRecord).where(JobRecord.id == job_id)
+            if workspace_id is not None:
+                query = query.where(JobRecord.workspace_id == workspace_id)
+            record = (await session.execute(query)).scalar_one_or_none()
             return None if record is None else JobResponse.model_validate_json(record.payload)
 
-    async def list_jobs(self) -> list[JobResponse]:
-        """List jobs newest first."""
+    async def list_jobs(self, workspace_id: str | None = None) -> list[JobResponse]:
+        """List jobs newest first, optionally scoped to one workspace."""
         async with self._sessions() as session:
-            result = await session.execute(select(JobRecord).order_by(JobRecord.queued_at.desc()))
+            query = select(JobRecord).order_by(JobRecord.queued_at.desc(), JobRecord.id.desc())
+            if workspace_id is not None:
+                query = query.where(JobRecord.workspace_id == workspace_id)
+            result = await session.execute(query)
             return [JobResponse.model_validate_json(record.payload) for record in result.scalars()]
+
+    async def page_jobs(
+        self,
+        workspace_id: str,
+        *,
+        limit: int,
+        after: tuple[str, str] | None = None,
+        query_text: str | None = None,
+    ) -> tuple[list[JobResponse], bool]:
+        """Return one bounded workspace-scoped job page."""
+        async with self._sessions() as session:
+            query = select(JobRecord).where(JobRecord.workspace_id == workspace_id)
+            if after is not None:
+                queued_at, job_id = after
+                query = query.where(
+                    (JobRecord.queued_at < queued_at)
+                    | and_(JobRecord.queued_at == queued_at, JobRecord.id < job_id)
+                )
+            if query_text:
+                pattern = f"%{query_text.lower()}%"
+                query = query.where(
+                    JobRecord.id.ilike(pattern) | JobRecord.action_id.ilike(pattern)
+                )
+            query = query.order_by(JobRecord.queued_at.desc(), JobRecord.id.desc()).limit(limit + 1)
+            result = await session.execute(query)
+            records = list(result.scalars())
+            has_more = len(records) > limit
+            return (
+                [JobResponse.model_validate_json(record.payload) for record in records[:limit]],
+                has_more,
+            )
 
     async def add_event(self, event: JobEventResponse) -> None:
         """Append a sequenced job event."""
@@ -130,9 +183,9 @@ class Database:
         events = await self.list_events(job_id)
         return events[-1].sequence + 1 if events else 1
 
-    async def mark_interrupted_jobs(self) -> None:
-        """Convert process-interrupted running jobs into honest terminal failures."""
-        jobs = await self.list_jobs()
+    async def mark_interrupted_jobs(self, workspace_id: str) -> None:
+        """Convert this workspace's interrupted jobs into honest terminal failures."""
+        jobs = await self.list_jobs(workspace_id)
         for job in jobs:
             if job.status not in {"queued", "running"}:
                 continue
@@ -165,6 +218,7 @@ class Database:
                         status=provider.status,
                         is_default=provider.is_default,
                         has_credential=provider.has_credential,
+                        auth_mode=provider.auth_mode,
                         validated_at=provider.validated_at,
                         status_message=provider.status_message,
                     )
@@ -176,6 +230,7 @@ class Database:
                 record.status = provider.status
                 record.is_default = provider.is_default
                 record.has_credential = provider.has_credential
+                record.auth_mode = provider.auth_mode
                 record.validated_at = provider.validated_at
                 record.status_message = provider.status_message
             await session.commit()
@@ -194,6 +249,7 @@ class Database:
                 status=cast("ProviderStatus", record.status),
                 is_default=record.is_default,
                 has_credential=record.has_credential,
+                auth_mode=cast("ProviderAuthMode", record.auth_mode),
                 validated_at=record.validated_at,
                 status_message=record.status_message,
             )
@@ -215,6 +271,7 @@ class Database:
                     status=cast("ProviderStatus", record.status),
                     is_default=record.is_default,
                     has_credential=record.has_credential,
+                    auth_mode=cast("ProviderAuthMode", record.auth_mode),
                     validated_at=record.validated_at,
                     status_message=record.status_message,
                 )
@@ -283,11 +340,18 @@ class Database:
             await session.commit()
 
     async def get_review(
-        self, review_id: str, *, current_digest: str | None = None
+        self,
+        review_id: str,
+        *,
+        workspace_id: str | None = None,
+        current_digest: str | None = None,
     ) -> ReviewSessionResponse | None:
         """Load a review and calculate current staleness."""
         async with self._sessions() as session:
-            record = await session.get(ReviewRecord, review_id)
+            query = select(ReviewRecord).where(ReviewRecord.id == review_id)
+            if workspace_id is not None:
+                query = query.where(ReviewRecord.workspace_id == workspace_id)
+            record = (await session.execute(query)).scalar_one_or_none()
             if record is None:
                 return None
             result = await session.execute(
@@ -302,9 +366,20 @@ class Database:
                 for item in result.scalars()
             ]
             payload = ReviewSessionResponse.model_validate_json(record.payload)
+            draft_record = (
+                await session.execute(
+                    select(ReviewDraftRecord).where(ReviewDraftRecord.review_id == review_id)
+                )
+            ).scalar_one_or_none()
+            draft = (
+                ReviewDraftResponse.model_validate_json(draft_record.payload)
+                if draft_record is not None
+                else None
+            )
             return payload.model_copy(
                 update={
                     "findings": findings,
+                    "draft": draft,
                     "stale": current_digest is not None
                     and current_digest != record.worktree_digest,
                 }
@@ -347,6 +422,117 @@ class Database:
             payload = ReviewSessionResponse.model_validate_json(record.payload)
             return payload.model_copy(update={"findings": findings})
 
+    async def list_reviews(
+        self,
+        workspace_id: str,
+        *,
+        action_id: str | None = None,
+        current_digest: str | None = None,
+    ) -> list[ReviewSessionResponse]:
+        """List local review sessions newest first, with staleness calculated."""
+        async with self._sessions() as session:
+            query = select(ReviewRecord).where(ReviewRecord.workspace_id == workspace_id)
+            if action_id is not None:
+                query = query.where(ReviewRecord.action_id == action_id)
+            result = await session.execute(query.order_by(ReviewRecord.created_at.desc()))
+            reviews: list[ReviewSessionResponse] = []
+            for record in result.scalars():
+                review = ReviewSessionResponse.model_validate_json(record.payload)
+                reviews.append(
+                    review.model_copy(
+                        update={
+                            "stale": current_digest is not None
+                            and current_digest != record.worktree_digest
+                        }
+                    )
+                )
+            return reviews
+
+    async def save_draft(
+        self, review_id: str, payload: ReviewDraftPatchRequest
+    ) -> ReviewDraftResponse:
+        """Save one local draft only when its optimistic version is current."""
+        async with self._sessions() as session:
+            review = await session.get(ReviewRecord, review_id)
+            if review is None:
+                message = "Review not found"
+                raise LookupError(message)
+            record = (
+                await session.execute(
+                    select(ReviewDraftRecord).where(ReviewDraftRecord.review_id == review_id)
+                )
+            ).scalar_one_or_none()
+            current_version = record.version if record is not None else 0
+            if payload.version != current_version:
+                message = f"Draft version conflict: expected {current_version}"
+                raise ValueError(message)
+            now = datetime.now(UTC).isoformat()
+            draft = ReviewDraftResponse(
+                review_id=review_id,
+                version=current_version + 1,
+                summary_markdown=payload.summary_markdown,
+                checklist=payload.checklist,
+                comments=payload.comments,
+                updated_at=now,
+            )
+            if record is None:
+                session.add(
+                    ReviewDraftRecord(
+                        id=f"draft-{uuid4().hex}",
+                        review_id=review_id,
+                        version=draft.version,
+                        payload=draft.model_dump_json(by_alias=True),
+                        updated_at=now,
+                    )
+                )
+            else:
+                record.version = draft.version
+                record.payload = draft.model_dump_json(by_alias=True)
+                record.updated_at = now
+            await session.commit()
+            return draft
+
+    async def compare_review(self, review_id: str) -> ReviewComparisonResponse | None:
+        """Compare one review with the prior session for the same workspace/action."""
+        async with self._sessions() as session:
+            current = await session.get(ReviewRecord, review_id)
+            if current is None:
+                return None
+            previous_query = (
+                select(ReviewRecord)
+                .where(
+                    ReviewRecord.workspace_id == current.workspace_id,
+                    ReviewRecord.action_id == current.action_id,
+                    ReviewRecord.created_at < current.created_at,
+                )
+                .order_by(ReviewRecord.created_at.desc())
+                .limit(1)
+            )
+            previous = (await session.execute(previous_query)).scalar_one_or_none()
+
+            async def finding_ids(target_id: str) -> tuple[set[str], set[str]]:
+                result = await session.execute(
+                    select(FindingRecord).where(FindingRecord.review_id == target_id)
+                )
+                records = list(result.scalars())
+                return (
+                    {record.finding_id for record in records},
+                    {record.finding_id for record in records if record.status == "reopened"},
+                )
+
+            current_ids, current_reopened = await finding_ids(current.id)
+            previous_ids: set[str] = set()
+            if previous is not None:
+                previous_ids, _ = await finding_ids(previous.id)
+            return ReviewComparisonResponse(
+                review_id=current.id,
+                previous_review_id=previous.id if previous is not None else None,
+                new_finding_ids=sorted(current_ids - previous_ids),
+                fixed_finding_ids=sorted(previous_ids - current_ids),
+                persistent_finding_ids=sorted(current_ids & previous_ids),
+                reopened_finding_ids=sorted(current_reopened),
+            )
+
     async def update_finding(
         self, review_id: str, finding_id: str, status: str, reason: str | None
     ) -> ReviewFindingResponse | None:
@@ -376,10 +562,17 @@ class Database:
             session.add(ArtifactRecord(**artifact.model_dump()))
             await session.commit()
 
-    async def get_artifact(self, artifact_id: str) -> ArtifactResponse | None:
+    async def get_artifact(
+        self, artifact_id: str, workspace_id: str | None = None
+    ) -> ArtifactResponse | None:
         """Load one artifact lookup."""
         async with self._sessions() as session:
-            record = await session.get(ArtifactRecord, artifact_id)
+            query = select(ArtifactRecord).where(ArtifactRecord.id == artifact_id)
+            if workspace_id is not None:
+                query = query.join(JobRecord, ArtifactRecord.job_id == JobRecord.id).where(
+                    JobRecord.workspace_id == workspace_id
+                )
+            record = (await session.execute(query)).scalar_one_or_none()
             if record is None:
                 return None
             return ArtifactResponse(
@@ -430,6 +623,54 @@ class Database:
                 )
                 for record in result.scalars()
             ]
+
+    async def page_ai_usage(
+        self, limit: int = 100, after: tuple[str, str] | None = None
+    ) -> tuple[list[AIUsageResponse], bool]:
+        """Return a bounded, stable page of usage receipts."""
+        async with self._sessions() as session:
+            query = select(AIUsageRecord).order_by(
+                AIUsageRecord.started_at.desc(), AIUsageRecord.id.desc()
+            )
+            if after is not None:
+                started_at, record_id = after
+                query = query.where(
+                    or_(
+                        AIUsageRecord.started_at < started_at,
+                        and_(
+                            AIUsageRecord.started_at == started_at,
+                            AIUsageRecord.id < record_id,
+                        ),
+                    )
+                )
+            result = await session.execute(query.limit(limit + 1))
+            records = list(result.scalars())
+            has_more = len(records) > limit
+            records = records[:limit]
+            return [
+                AIUsageResponse(
+                    id=record.id,
+                    job_id=record.job_id,
+                    action_id=record.action_id,
+                    provider_id=record.provider_id,
+                    provider_kind=cast("ProviderKind", record.provider_kind),
+                    model=record.model,
+                    endpoint_host=record.endpoint_host,
+                    started_at=record.started_at,
+                    finished_at=record.finished_at,
+                    status=cast("AIUsageStatus", record.status),
+                    latency_ms=record.latency_ms,
+                    context_digest=record.context_digest,
+                    context_files=record.context_files,
+                    context_bytes=record.context_bytes,
+                    estimated_input_tokens=record.estimated_input_tokens,
+                    estimated_output_tokens=record.estimated_output_tokens,
+                    token_count_estimated=record.token_count_estimated,
+                    fallback_attempt=record.fallback_attempt,
+                    error_code=record.error_code,
+                )
+                for record in records
+            ], has_more
 
     async def ai_usage_summary(self) -> AIUsageSummaryResponse:
         """Aggregate bounded local AI accounting without inventing monetary cost."""

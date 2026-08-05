@@ -145,6 +145,12 @@ def _safe_endpoint(kind: str, endpoint: str) -> str:
     return normalized
 
 
+def _is_loopback_endpoint(endpoint: str) -> bool:
+    """Allow keyless requests only to local OpenAI-compatible services."""
+    hostname = urllib.parse.urlparse(endpoint).hostname
+    return hostname is not None and hostname.lower() in {"localhost", "127.0.0.1", "::1"}
+
+
 def redact_repository_text(value: str) -> str:
     """Redact common credential assignments before remote transmission."""
     redacted = PRIVATE_KEY_PATTERN.sub("[REDACTED PRIVATE KEY]", value)
@@ -174,9 +180,10 @@ def _request_payload(
         url = _endpoint_with_suffix(runtime.endpoint, "/messages")
         headers = {
             "anthropic-version": "2023-06-01",
-            "x-api-key": runtime.api_key,
             "content-type": "application/json",
         }
+        if runtime.api_key is not None:
+            headers["x-api-key"] = runtime.api_key
         payload: dict[str, JsonValue] = {
             "model": runtime.model,
             "max_tokens": 8 if validation else 4096,
@@ -185,10 +192,11 @@ def _request_payload(
     else:
         url = _endpoint_with_suffix(runtime.endpoint, "/chat/completions")
         headers = {
-            "authorization": f"Bearer {runtime.api_key}",
             "accept": "application/json",
             "content-type": "application/json",
         }
+        if runtime.api_key is not None:
+            headers["authorization"] = f"Bearer {runtime.api_key}"
         payload = {
             "model": runtime.model,
             "max_tokens": 8 if validation else 4096,
@@ -276,10 +284,21 @@ class ProviderService:
     async def configure(self, provider_id: str, request: ProviderWriteRequest) -> ProviderResponse:
         """Persist safe provider metadata and an optional write-only credential."""
         endpoint = _safe_endpoint(request.kind, request.endpoint)
-        existing = await self._database.get_provider(provider_id)
-        if request.api_key is not None:
+        if request.auth_mode == "none":
+            if request.kind != "openai_compatible" or not _is_loopback_endpoint(endpoint):
+                message = (
+                    "Keyless authentication is supported only for loopback "
+                    "OpenAI-compatible endpoints."
+                )
+                raise ValueError(message)
+            self._credentials.delete(provider_id)
+        elif request.api_key is not None:
             self._credentials.set(provider_id, request.api_key)
-        has_credential = self._credentials.get(provider_id) is not None
+        existing = await self._database.get_provider(provider_id)
+        has_credential = (
+            request.auth_mode == "api_key"
+            and self._credentials.get(provider_id) is not None
+        )
         provider = ProviderResponse(
             id=provider_id,
             kind=request.kind,
@@ -290,6 +309,7 @@ class ProviderService:
             else (existing.status if existing else "not_configured"),
             is_default=request.is_default,
             has_credential=has_credential,
+            auth_mode=request.auth_mode,
             validated_at=existing.validated_at if existing else None,
             status_message=existing.status_message if existing else None,
         )
@@ -302,7 +322,9 @@ class ProviderService:
         if provider is None:
             return None
         credential = self._credentials.get(provider_id)
-        if not credential:
+        if provider.auth_mode == "none":
+            credential = None
+        elif not credential:
             updated = provider.model_copy(
                 update={
                     "status": "not_configured",
@@ -331,7 +353,7 @@ class ProviderService:
         updated = provider.model_copy(
             update={
                 "status": status,
-                "has_credential": True,
+                "has_credential": provider.auth_mode == "api_key",
                 "validated_at": datetime.now(UTC).isoformat(),
                 "status_message": message,
             }
@@ -351,7 +373,7 @@ class ProviderService:
         if provider is None or provider.status != "connected":
             return None
         credential = self._credentials.get(provider.id)
-        if credential is None:
+        if credential is None and provider.auth_mode != "none":
             return None
         return ProviderRuntime(
             id=provider.id,
@@ -382,7 +404,7 @@ class ProviderService:
             if provider.status != "connected":
                 continue
             credential = self._credentials.get(provider.id)
-            if credential is None:
+            if credential is None and provider.auth_mode != "none":
                 continue
             runtimes.append(
                 ProviderRuntime(

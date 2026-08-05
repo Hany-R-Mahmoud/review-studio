@@ -3,23 +3,23 @@ name: Review Studio BaseDash
 north_star: The Bounded Evidence Surface
 colors:
   light:
-    canvas: "#f5f6fa"
+    canvas: "#ffffff"
     surface: "#ffffff"
-    inset: "#eef0f5"
-    ink: "#111218"
-    body: "#3e4250"
-    muted: "#697085"
-    border: "#dde0e8"
-    accent: "#5361d8"
+    inset: "#f3f2f8"
+    ink: "#000000"
+    body: "#26253b"
+    muted: "#8e8da0"
+    border: "#dedde7"
+    accent: "#0000ee"
   dark:
     canvas: "#000000"
-    surface: "#050607"
-    inset: "#0c0e11"
-    ink: "#f7f7fa"
-    body: "#d3d6df"
-    muted: "#969cad"
-    border: "rgba(255,255,255,0.12)"
-    accent: "#6373ff"
+    surface: "#181824"
+    inset: "#000000"
+    ink: "#ffffff"
+    body: "#ffffff"
+    muted: "#8e8da0"
+    border: "rgba(255,255,255,0.15)"
+    accent: "#7f7fff"
 typography:
   interface: Inter Variable
   evidence: Geist Mono Variable
@@ -49,9 +49,9 @@ The attached BaseDash system is the visual authority. Review Studio adapts it in
 
 ## Colors
 
-Dark mode uses true black for the canvas, `#050607` for working surfaces, and `#0c0e11` for inset evidence. Light mode uses `#f5f6fa`, white surfaces, and `#eef0f5` insets. Borders remain visible but quiet: neutral gray in light mode and translucent white in dark mode.
+The palette follows the supplied Superlist direction: `#ffffff` primary text, `#8e8da0` secondary text, `#000000` as the base canvas, `#181824` as the muted surface, `#26253b` as the raised surface, and `#0000ee` as the inverse electric-blue brand anchor. Light mode uses a white canvas with derived cool-paper insets; dark mode uses the black canvas with the supplied muted and raised surfaces. The dark accent is lifted to `#7f7fff` so links, focus, and compact controls remain readable against dark surfaces while preserving the same blue identity.
 
-Violet-blue is the only interaction accent. Light uses `#5361d8`; dark uses the brighter `#6373ff`. Review-lane colors identify domains, while success, warning, and danger colors communicate state. No status may depend on color alone.
+Review-lane colors identify domains, while success, warning, and danger colors communicate state. No status may depend on color alone.
 
 ## Typography
 
@@ -81,6 +81,8 @@ Controls use 11.25px corners, panels use 15px, and overlays use 22.5px. Fully ro
 - **Action and job rows:** compact, selectable operational records with visible state and no fabricated metadata.
 - **Status badges:** text-plus-color representations of queued, running, succeeded, blocked, failed, unknown, and unavailable states.
 - **Overlays:** bounded quick-action and jobs surfaces with a clear title, close action, keyboard focus, and internal scroll ownership.
+- **PR review workspace:** the first lane uses a three-pane evidence surface—changed-file navigation, line-level diff/lenses, and local finding/authoring/provenance tabs. The panes collapse to a single-column reading order at tablet width and retain all states and controls.
+- **PR review lenses:** dependency edges and coverage lines use bounded lists with counts, truncation notices, and source provenance; unavailable remote or missing evidence uses the same explicit state treatment as other analyzers. File, lens, and evidence-tab selection is reflected in the URL for returnable review context.
 
 Motion uses 150ms for immediate control feedback and 200ms for surface state changes. A single 240ms enter transition may orient route changes. Reduced-motion preferences suppress all nonessential animation.
 

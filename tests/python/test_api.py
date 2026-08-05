@@ -1,7 +1,9 @@
 import re
 import sqlite3
 import subprocess
+import time
 from pathlib import Path
+from typing import cast
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,6 +12,7 @@ from review_studio import __version__, cli
 from review_studio.api import create_app
 from review_studio.jobs import JobService
 from review_studio.schemas import (
+    ActionPreviewResponse,
     ActionResponse,
     JobResponse,
     JsonValue,
@@ -47,6 +50,16 @@ def make_git_workspace(root: Path) -> None:
         check=True,
         capture_output=True,
     )
+
+
+def wait_for_job(client: TestClient, job_id: str) -> JobResponse:
+    """Poll one public job contract until it reaches a terminal state."""
+    for _ in range(300):
+        job = JobResponse.model_validate_json(client.get(f"/api/jobs/{job_id}").content)
+        if job.status in {"succeeded", "failed", "blocked", "cancelled"}:
+            return job
+        time.sleep(0.01)
+    pytest.fail(f"Job {job_id} did not finish")
 
 
 def test_health_reports_review_studio_when_api_is_running() -> None:
@@ -98,7 +111,7 @@ def test_actions_expose_live_local_handlers_truthfully(tmp_path: Path) -> None:
     with TestClient(application) as client:
         response = client.get("/api/actions")
 
-    # Then: every local analysis action advertises a live handler.
+    # Then: capability status reflects repository prerequisites.
     action_list = TypeAdapter(list[ActionResponse]).validate_json(response.content)
     actions = {item.id: item for item in action_list}
     assert response.status_code == 200
@@ -107,7 +120,10 @@ def test_actions_expose_live_local_handlers_truthfully(tmp_path: Path) -> None:
     assert actions["workspace.git_status"].handler_status == "ready"
     assert actions["pr.create_review_file"].handler_status == "ready"
     assert actions["review.run_full"].handler_status == "ready"
-    assert actions["lint.run"].handler_status == "ready"
+    assert actions["lint.run"].handler_status == "missing_prereq"
+    assert actions["lint.run"].availability_reason == (
+        "No repository-owned lint script was discovered."
+    )
     assert actions["lint.run"].prerequisites == ["A repository-owned lint script"]
     assert actions["lint.run"].expected_outputs == [
         "Exit code, redacted diagnostics, and output digest",
@@ -122,7 +138,93 @@ def test_actions_expose_live_local_handlers_truthfully(tmp_path: Path) -> None:
         "Downloadable Markdown artifact",
         "Optional AI-enriched Markdown artifact when explicitly enabled",
     ]
-    assert all(action.handler_status == "ready" for action in actions.values())
+    assert any(action.handler_status != "ready" for action in actions.values())
+
+
+def test_command_preview_and_server_confirmation_gate_are_consistent(tmp_path: Path) -> None:
+    # Given: a repository-owned lint script exposed through the approved command catalog.
+    workspace_root = tmp_path / "repo"
+    make_git_workspace(workspace_root)
+    _ = (workspace_root / "package.json").write_text(
+        '{"name":"fixture","scripts":{"lint":"echo lint-ok"}}', encoding="utf-8"
+    )
+    application = create_app(
+        workspace_root=workspace_root,
+        database_path=tmp_path / "review-studio.sqlite3",
+    )
+
+    with TestClient(application) as client:
+        preview_response = client.post(
+            "/api/actions/lint.run/preview",
+            json={"actionId": "lint.run", "input": {}},
+        )
+        preview = ActionPreviewResponse.model_validate_json(preview_response.content)
+        unconfirmed = client.post("/api/jobs", json={"actionId": "lint.run", "input": {}})
+        blocked = wait_for_job(client, JobResponse.model_validate_json(unconfirmed.content).id)
+        confirmed = client.post(
+            "/api/jobs",
+            json={
+                "actionId": "lint.run",
+                "input": {
+                    "confirmed": True,
+                    "confirmationDigest": preview.confirmation_digest,
+                },
+            },
+        )
+        completed = wait_for_job(client, JobResponse.model_validate_json(confirmed.content).id)
+
+    assert preview_response.status_code == 200
+    assert preview.commands == [["bun", "run", "lint"]]
+    assert preview.sources == ["package.json"]
+    assert blocked.status == "blocked"
+    assert blocked.error_code == "EXECUTION_CONFIRMATION_REQUIRED"
+    assert completed.status == "succeeded"
+
+
+def test_jobs_reviews_events_and_artifacts_are_scoped_to_workspace(tmp_path: Path) -> None:
+    # Given: two repositories sharing the durable local database.
+    workspace_a = tmp_path / "repo-a"
+    workspace_b = tmp_path / "repo-b"
+    make_git_workspace(workspace_a)
+    make_git_workspace(workspace_b)
+    database = tmp_path / "review-studio.sqlite3"
+    artifacts = tmp_path / "artifacts"
+    application_a = create_app(
+        workspace_root=workspace_a, database_path=database, artifact_directory=artifacts
+    )
+    application_b = create_app(
+        workspace_root=workspace_b, database_path=database, artifact_directory=artifacts
+    )
+
+    with TestClient(application_a) as client_a:
+        queued = client_a.post(
+            "/api/jobs",
+            json={"actionId": "pr.analyze_local", "input": {"baseBranch": "main"}},
+        )
+        job = wait_for_job(client_a, JobResponse.model_validate_json(queued.content).id)
+        assert job.summary is not None
+        review_id = job.summary["reviewSessionId"]
+        assert isinstance(review_id, str)
+        artifact = client_a.post(
+            f"/api/reviews/{review_id}/review-file", json={"saveToWorkspace": False}
+        )
+        artifact_payload = cast("dict[str, object]", artifact.json())
+        artifact_id = artifact_payload["id"]
+        assert isinstance(artifact_id, str)
+
+    with TestClient(application_b) as client_b:
+        listed = client_b.get("/api/jobs")
+        foreign_job = client_b.get(f"/api/jobs/{job.id}")
+        foreign_events = client_b.get(f"/api/jobs/{job.id}/events")
+        foreign_review = client_b.get(f"/api/reviews/{review_id}")
+        foreign_artifact = client_b.get(f"/api/artifacts/{artifact_id}/download")
+
+    assert listed.status_code == 200
+    assert listed.json()["items"] == []
+    assert foreign_job.status_code == 404
+    assert foreign_events.status_code == 404
+    assert foreign_review.status_code == 404
+    assert foreign_artifact.status_code == 404
 
 
 def test_refresh_persists_a_terminal_git_status_job(tmp_path: Path) -> None:

@@ -7,10 +7,10 @@ interface QuickActionDialogProps {
   actions: ActionDefinition[];
   open: boolean;
   onClose: () => void;
-  onRun: (actionId: string) => void;
+  onNavigateToAction: (actionId: string) => void;
 }
 
-export function QuickActionDialog({ actions, open, onClose, onRun }: QuickActionDialogProps) {
+export function QuickActionDialog({ actions, open, onClose, onNavigateToAction }: QuickActionDialogProps) {
   const [query, setQuery] = useState('');
   useEffect(() => {
     if (!open) setQuery('');
@@ -47,9 +47,8 @@ export function QuickActionDialog({ actions, open, onClose, onRun }: QuickAction
           {filtered.map((action) => (
             <button
               key={action.id}
-              disabled={!action.handlerAvailable}
               onClick={() => {
-                onRun(action.id);
+                onNavigateToAction(action.id);
                 onClose();
               }}
             >

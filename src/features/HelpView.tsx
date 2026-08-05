@@ -55,11 +55,24 @@ export function HelpView({ actions }: HelpViewProps) {
                 <code>{action.id}</code>
                 <strong>{action.title}</strong>
                 <p>{action.purpose}</p>
+                {!action.handlerAvailable && <small className="availability-note">{action.availabilityReason ?? 'Unavailable for the selected workspace.'}</small>}
               </div>
               <CapabilityBadge status={action.handlerStatus} />
             </article>
           ))}
         </div>
+      </section>
+
+      <section className="help-panel help-panel--glossary" aria-labelledby="state-glossary-title">
+        <div className="help-panel__title"><BookOpen aria-hidden="true" /><h2 id="state-glossary-title">State glossary</h2></div>
+        <dl className="shortcut-list">
+          <div><dt>Ready</dt><dd>The local handler and its declared prerequisites are available.</dd></div>
+          <div><dt>Missing prerequisite</dt><dd>The action is registered, but the selected workspace lacks a required repository capability.</dd></div>
+          <div><dt>Unconfigured live</dt><dd>A network, provider, or external adapter is intentionally unavailable in this local session.</dd></div>
+          <div><dt>Blocked vs failed</dt><dd>Blocked means the action could not safely start; failed means it started and reported an unsuccessful result. Cancelled means the user stopped it.</dd></div>
+          <div><dt>Stale evidence</dt><dd>The repository changed after a review snapshot. Re-run the action before relying on its findings.</dd></div>
+          <div><dt>AI preview</dt><dd>AI is optional. The preview shows bounded redacted context, destination, model, and digest before any provider request.</dd></div>
+        </dl>
       </section>
     </section>
   );

@@ -24,7 +24,7 @@ interface AppShellProps {
   error: string | null;
   onNavigate: (route: string) => void;
   onRefreshWorkspace: () => Promise<void>;
-  onRunAction: (actionId: string) => void;
+  onNavigateToAction: (actionId: string) => void;
   onSelectJob: (jobId: string) => void;
   children: ReactNode;
 }
@@ -37,7 +37,7 @@ export function AppShell({
   error,
   onNavigate,
   onRefreshWorkspace,
-  onRunAction,
+  onNavigateToAction,
   onSelectJob,
   children,
 }: AppShellProps) {
@@ -104,7 +104,7 @@ export function AppShell({
         </main>
       </div>
       <JobDock isOpen={jobsOpen} jobs={jobs} onClose={() => setJobsOpen(false)} onSelectJob={onSelectJob} />
-      <QuickActionDialog actions={actions} open={searchOpen} onClose={() => setSearchOpen(false)} onRun={onRunAction} />
+      <QuickActionDialog actions={actions} open={searchOpen} onClose={() => setSearchOpen(false)} onNavigateToAction={onNavigateToAction} />
     </div>
   );
 }
