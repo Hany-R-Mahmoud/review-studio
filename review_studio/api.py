@@ -132,7 +132,12 @@ def register_workspace_routes(application: FastAPI, root: Path, jobs: JobService
     application.add_api_route("/robots.txt", _robots, methods=["GET"], include_in_schema=False)
     application.add_api_route("/api/health", _health, methods=["GET"])
     application.add_api_route("/api/workspaces/current", _current_workspace, methods=["GET"])
-    application.add_api_route("/api/actions", _actions, methods=["GET"])
+    application.add_api_route(
+        "/api/actions",
+        _actions,
+        methods=["GET"],
+        response_model_exclude_none=True,
+    )
     application.add_api_route(
         "/api/actions/{action_id}/preview",
         _action_preview,

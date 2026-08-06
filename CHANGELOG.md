@@ -2,6 +2,11 @@
 
 Release notes for Review Studio are recorded here. The package version is maintained in `pyproject.toml`.
 
+## 0.2.2 — 2026-08-07
+
+- Fixed dashboard action-catalog serialization so optional fields match the frontend contract and all sidebar workspaces load correctly.
+- Added regression coverage for the published API response shape.
+
 ## 0.2.1 — 2026-08-05
 
 - Added the evidence-backed PR Review & Visuals workspace with changed-file navigation, diff hunks, topology, findings, provenance, and local review drafts.

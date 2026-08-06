@@ -141,6 +141,31 @@ def test_actions_expose_live_local_handlers_truthfully(tmp_path: Path) -> None:
     assert any(action.handler_status != "ready" for action in actions.values())
 
 
+def test_actions_omit_null_optional_fields_for_dashboard_contract(tmp_path: Path) -> None:
+    # Given: the action registry contains optional fields that are unset for some actions.
+    workspace_root = tmp_path / "repo"
+    make_git_workspace(workspace_root)
+    application = create_app(
+        workspace_root=workspace_root,
+        database_path=tmp_path / "review-studio.sqlite3",
+    )
+
+    # When: the dashboard requests the public action catalog.
+    with TestClient(application) as client:
+        response = client.get("/api/actions")
+
+    # Then: unset optional values are omitted instead of serialized as JSON null.
+    assert response.status_code == 200
+    payload = cast("list[dict[str, object]]", response.json())
+    assert all(value is not None for action in payload for value in action.values())
+    assert all(
+        value is not None
+        for action in payload
+        for field in cast("list[dict[str, object]]", action["inputFields"])
+        for value in field.values()
+    )
+
+
 def test_command_preview_and_server_confirmation_gate_are_consistent(tmp_path: Path) -> None:
     # Given: a repository-owned lint script exposed through the approved command catalog.
     workspace_root = tmp_path / "repo"
