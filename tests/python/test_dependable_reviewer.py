@@ -474,6 +474,31 @@ def test_review_persists_reloads_becomes_stale_and_creates_audited_files(tmp_pat
         review_id = job.summary["reviewSessionId"]
         assert isinstance(review_id, str)
         initial = client.get(f"/api/reviews/{review_id}")
+        draft_response = client.patch(
+            f"/api/reviews/{review_id}/draft",
+            json={
+                "version": 0,
+                "summaryMarkdown": "The change narrows the retry path.",
+                "checklist": [
+                    {
+                        "id": "scope",
+                        "label": "Change scope is understood",
+                        "checked": True,
+                        "sourceFindingIds": [],
+                    }
+                ],
+                "comments": [
+                    {
+                        "id": "comment-1",
+                        "body": "Please add a regression test for this branch.",
+                        "path": "src/retry.py",
+                        "line": 12,
+                        "stale": False,
+                    }
+                ],
+            },
+        )
+        assert draft_response.status_code == 200
         artifact_response = client.post(
             f"/api/reviews/{review_id}/review-file", json={"saveToWorkspace": True}
         )
@@ -486,6 +511,9 @@ def test_review_persists_reloads_becomes_stale_and_creates_audited_files(tmp_pat
     assert artifact_response.status_code == 200
     assert download.status_code == 200
     assert download.text.startswith("# Review Studio code review")
+    assert "The change narrows the retry path." in download.text
+    assert "[x] Change scope is understood" in download.text
+    assert "Please add a regression test for this branch." in download.text
     assert any(
         item.action_id == "pr.create_review_file"
         and item.summary is not None

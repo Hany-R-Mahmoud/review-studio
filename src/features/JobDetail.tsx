@@ -1,10 +1,10 @@
-import { ArrowLeft, Download, FileText, RotateCcw, Square, Terminal } from 'lucide-react';
+import { ArrowLeft, Copy, Download, FileText, RotateCcw, Square, Terminal } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { analysisSummarySchema } from '../api/schemas';
 import { StatusBadge } from '../design-system/StatusBadge';
 import { ChangeTopologyGraph } from './ChangeTopologyGraph';
-import type { Job, JobEvent, PersistedReview } from '../types';
+import type { Job, JobEvent, PersistedReview, ReviewExportVariant } from '../types';
 
 const NETWORK_ENABLE_COMMAND =
   'REVIEW_STUDIO_ENABLE_NETWORK=1 review-studio --workspace /path/to/repository';
@@ -69,15 +69,23 @@ export function JobDetail({ job, backLabel, onBack, onCancel, onRetry }: JobDeta
     void api.fetchReview(analysis.reviewSessionId).then(setReview).catch(() => setReview(null));
   }, [analysis?.reviewSessionId]);
 
-  const createReviewFile = async (saveToWorkspace: boolean) => {
+  const createReviewFile = async (action: 'copy' | 'download' | 'workspace' | 'evidence', variant: ReviewExportVariant = 'human') => {
     if (!analysis?.reviewSessionId) return;
     setMutationBusy('artifact'); setMutationError(null);
     try {
-      const artifact = await api.createReviewFile(analysis.reviewSessionId, saveToWorkspace);
-      setArtifactMessage(saveToWorkspace ? `Workspace copy created: ${artifact.name}` : `Review file created: ${artifact.name}`);
-      if (!saveToWorkspace) window.location.assign(`/api/artifacts/${encodeURIComponent(artifact.id)}/download`);
+      const saveToWorkspace = action === 'workspace';
+      const artifact = await api.createReviewFile(analysis.reviewSessionId, saveToWorkspace, variant);
+      if (action === 'copy') {
+        await navigator.clipboard.writeText(await api.fetchArtifactText(artifact.id));
+        setArtifactMessage('Review Markdown copied to clipboard.');
+      } else if (action === 'workspace') {
+        setArtifactMessage(`Workspace copy created: ${artifact.name}`);
+      } else {
+        setArtifactMessage(`Review file created: ${artifact.name}`);
+        window.location.assign(`/api/artifacts/${encodeURIComponent(artifact.id)}/download`);
+      }
     } catch (error: unknown) {
-      setMutationError(error instanceof Error ? error.message : 'Review file creation failed.');
+      setMutationError(error instanceof Error ? error.message : action === 'copy' ? 'Copying the review failed.' : 'Review file creation failed.');
     } finally { setMutationBusy(null); }
   };
 
@@ -200,8 +208,10 @@ export function JobDetail({ job, backLabel, onBack, onCancel, onRetry }: JobDeta
           )}
           {analysis.reviewSessionId && (
             <div className="report-downloads" aria-label="Review file actions">
-              <button className="button button--primary" disabled={mutationBusy !== null} onClick={() => void createReviewFile(false)}><Download aria-hidden="true" /> Download review Markdown</button>
-              <button className="button" disabled={mutationBusy !== null} onClick={() => void createReviewFile(true)}><FileText aria-hidden="true" /> Save copy to workspace</button>
+              <button className="button button--primary" disabled={mutationBusy !== null} onClick={() => void createReviewFile('download')}><Download aria-hidden="true" /> Download review Markdown</button>
+              <button className="button" disabled={mutationBusy !== null} onClick={() => void createReviewFile('copy')}><Copy aria-hidden="true" /> Copy review Markdown</button>
+              <button className="button" disabled={mutationBusy !== null} onClick={() => void createReviewFile('evidence', 'evidence')}><Download aria-hidden="true" /> Download full evidence</button>
+              <button className="button" disabled={mutationBusy !== null} onClick={() => void createReviewFile('workspace')}><FileText aria-hidden="true" /> Save copy to workspace</button>
             </div>
           )}
           {artifactMessage && <p className="availability-note" role="status">{artifactMessage}</p>}

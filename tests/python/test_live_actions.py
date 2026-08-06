@@ -217,13 +217,28 @@ def test_full_review_writes_evidence_markdown_and_excludes_generated_bundles(
         summary = AnalysisSummary.model_validate(job.summary)
         assert len(summary.artifacts) == 1
         downloaded = client.get(f"/api/artifacts/{summary.artifacts[0].id}/download")
+        evidence_artifact = client.post(
+            f"/api/reviews/{summary.review_session_id}/review-file",
+            json={"variant": "evidence"},
+        )
+        assert evidence_artifact.status_code == 200
+        evidence_download = client.get(
+            f"/api/artifacts/{evidence_artifact.json()['id']}/download"
+        )
 
-    # Then: the artifact is useful evidence, and generated output does not create findings.
+    # Then: the default artifact is a readable human review, and generated output
+    # does not create findings.
     assert downloaded.status_code == 200
     assert ".next/" not in downloaded.text
-    assert "Code evidence:" in downloaded.text
-    assert "Rule: `security/dynamic-code-execution`" in downloaded.text
-    assert "Validation:" in downloaded.text
+    assert "## Review outcome" in downloaded.text
+    assert "## Change at a glance" in downloaded.text
+    assert "## What changed" in downloaded.text
+    assert "## Verification" in downloaded.text
+    assert "## Evidence and provenance" in downloaded.text
+    assert evidence_download.status_code == 200
+    assert "Code evidence:" in evidence_download.text
+    assert "Rule: `security/dynamic-code-execution`" in evidence_download.text
+    assert "Validation:" in evidence_download.text
     assert all(".next/" not in str(finding.path) for finding in summary.findings)
 
 

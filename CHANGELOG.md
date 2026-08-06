@@ -2,6 +2,11 @@
 
 Release notes for Review Studio are recorded here. The package version is maintained in `pyproject.toml`.
 
+## 0.2.3 — 2026-08-07
+
+- Added concise human-readable PR review exports with prioritized findings, verification, checklist, and local draft content.
+- Added clipboard copy, review download, and full-evidence download actions to the PR workspace and job evidence view.
+
 ## 0.2.2 — 2026-08-07
 
 - Fixed dashboard action-catalog serialization so optional fields match the frontend contract and all sidebar workspaces load correctly.

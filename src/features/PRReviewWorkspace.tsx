@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Check, ChevronRight, FileCode2, GitBranch, RefreshCw, Save, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, Check, ChevronRight, Copy, Download, FileCode2, GitBranch, RefreshCw, Save, ShieldCheck } from 'lucide-react';
 import { api } from '../api/client';
 import type {
   ActionDefinition,
@@ -10,6 +10,7 @@ import type {
   ReviewChecklistItem,
   ReviewCommentDraft,
   ReviewComparison,
+  ReviewExportVariant,
 } from '../types';
 
 interface PRReviewWorkspaceProps {
@@ -94,6 +95,9 @@ export function PRReviewWorkspace({ workspace, actions, initialActionId, jobs, o
   const [githubPrNumber, setGithubPrNumber] = useState('');
   const [comparisonMode, setComparisonMode] = useState<'base_branch' | 'staged' | 'unstaged' | 'commit_range'>('base_branch');
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'empty' | 'error'>('loading');
+  const [exportBusy, setExportBusy] = useState<'copy' | 'download' | null>(null);
+  const [exportMessage, setExportMessage] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -255,6 +259,28 @@ export function PRReviewWorkspace({ workspace, actions, initialActionId, jobs, o
     setEvidenceTab('summary');
   };
 
+  const exportReview = async (action: 'copy' | 'download', variant: ReviewExportVariant = 'human') => {
+    if (!review) return;
+    setExportBusy(action);
+    setExportMessage(null);
+    setExportError(null);
+    try {
+      const artifact = await api.createReviewFile(review.id, false, variant);
+      if (action === 'copy') {
+        if (!navigator.clipboard) throw new Error('Clipboard access is unavailable in this browser.');
+        await navigator.clipboard.writeText(await api.fetchArtifactText(artifact.id));
+        setExportMessage('Review Markdown copied to clipboard.');
+      } else {
+        setExportMessage(`Review file created: ${artifact.name}`);
+        window.location.assign(`/api/artifacts/${encodeURIComponent(artifact.id)}/download`);
+      }
+    } catch (error: unknown) {
+      setExportError(error instanceof Error ? error.message : 'Review export failed.');
+    } finally {
+      setExportBusy(null);
+    }
+  };
+
   return (
     <div className="pr-workspace">
       <header className="pr-workspace__orientation">
@@ -271,6 +297,13 @@ export function PRReviewWorkspace({ workspace, actions, initialActionId, jobs, o
           <button className="button button--primary" disabled={!canRunReview} onClick={() => onRunAction(reviewAction?.id ?? 'review.run_full', reviewInput)}>
             <RefreshCw aria-hidden="true" /> Run full review
           </button>
+          <div className="pr-export-actions" aria-label="Review export actions">
+            <button className="button button--small" disabled={!review || exportBusy !== null} onClick={() => void exportReview('copy')}><Copy aria-hidden="true" /> Copy review</button>
+            <button className="button button--small" disabled={!review || exportBusy !== null} onClick={() => void exportReview('download')}><Download aria-hidden="true" /> Download review</button>
+            <button className="button button--small" disabled={!review || exportBusy !== null} onClick={() => void exportReview('download', 'evidence')}><Download aria-hidden="true" /> Full evidence</button>
+          </div>
+          {exportMessage && <small className="review-export-status" role="status">{exportMessage}</small>}
+          {exportError && <small className="review-export-status review-export-status--error" role="alert">{exportError}</small>}
         </div>
       </header>
 

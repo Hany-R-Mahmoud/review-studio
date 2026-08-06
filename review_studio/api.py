@@ -25,7 +25,12 @@ from starlette.types import Receive, Scope, Send
 from review_studio import __version__
 from review_studio.action_preview import build_action_preview
 from review_studio.ai_context import build_ai_context, collect_action_evidence
-from review_studio.artifacts import render_review_markdown, save_workspace_copy, write_artifact
+from review_studio.artifacts import (
+    render_evidence_markdown,
+    render_review_markdown,
+    save_workspace_copy,
+    write_artifact,
+)
 from review_studio.database import Database
 from review_studio.handlers.dispatch import execute_action
 from review_studio.handlers.models import ActionRequest, HandlerSucceeded
@@ -511,12 +516,17 @@ def register_review_routes(  # noqa: C901, PLR0915
 
     async def _create_review_file(review_id: str, payload: ReviewFileRequest) -> ArtifactResponse:
         review = await _get_review(review_id)
-        markdown = render_review_markdown(review)
+        markdown = (
+            render_review_markdown(review)
+            if payload.variant == "human"
+            else render_evidence_markdown(review)
+        )
+        variant_prefix = "evidence-" if payload.variant == "evidence" else ""
         artifact = write_artifact(
             artifact_root,
             job_id=review.job_id,
             review_id=review.id,
-            name=f"review-studio-review-{review.head_revision[:7]}.md",
+            name=f"review-studio-{variant_prefix}review-{review.head_revision[:7]}.md",
             media_type="text/markdown",
             content=markdown,
         )
@@ -527,7 +537,11 @@ def register_review_routes(  # noqa: C901, PLR0915
             workspace_path = str(workspace_copy.relative_to(workspace_root))
         _ = await jobs.record_completed_write(
             "pr.create_review_file",
-            {"reviewId": review.id, "saveToWorkspace": payload.save_to_workspace},
+            {
+                "reviewId": review.id,
+                "saveToWorkspace": payload.save_to_workspace,
+                "variant": payload.variant,
+            },
             {
                 "artifactId": artifact.id,
                 "artifactSha256": artifact.sha256,

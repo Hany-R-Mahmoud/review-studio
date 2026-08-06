@@ -444,6 +444,8 @@ export interface ReviewDraft {
   updatedAt: string;
 }
 
+export type ReviewExportVariant = 'human' | 'evidence';
+
 export interface ReviewComparison {
   reviewId: string;
   previousReviewId?: string | null;

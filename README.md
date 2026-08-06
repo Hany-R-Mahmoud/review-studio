@@ -94,6 +94,8 @@ review-studio
 
 ## Local data and review files
 
+The review workspace can copy the concise human handoff to the clipboard, download it as Markdown, or download the complete evidence export. The human handoff includes the review outcome, change summary, prioritized findings, verification, checklist, and local comment drafts.
+
 Review Studio stores its local application database and generated artifacts under the platform user-data directory. Generated Markdown is available from the completed job's artifact ledger: **Run Full Review** creates a revision-bound evidence-linked review artifact automatically; **Generate PR Summary** creates a deterministic summary artifact and, only after a successful opted-in AI pass, a separate AI-enriched artifact. **Create Review File** creates an editable evidence-linked review artifact using the review template described below. Use the download action in the job detail view to retrieve either file. Generated repository output such as `.next`, `node_modules`, and build directories is excluded from source evidence, while coverage reports remain available to the coverage analyzer.
 
 ### Review file quality and template

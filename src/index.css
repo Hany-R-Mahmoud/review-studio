@@ -1761,6 +1761,24 @@ dd svg {
   gap: var(--space-5);
 }
 
+.pr-export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  justify-content: flex-end;
+}
+
+.review-export-status {
+  color: var(--success);
+  font-size: var(--text-sm);
+  max-inline-size: 34rem;
+  text-align: end;
+}
+
+.review-export-status--error {
+  color: var(--danger);
+}
+
 .state-chip,
 .file-status,
 .save-indicator {
