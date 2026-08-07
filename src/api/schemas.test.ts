@@ -87,6 +87,47 @@ describe('API boundary schemas', () => {
     assert.equal(result.success, true);
   });
 
+  it('accepts a review file result without a review session or AI provenance', () => {
+    // Given
+    const payload: unknown = {
+      schemaVersion: 3,
+      actionId: 'pr.create_review_file',
+      resultStatus: 'succeeded',
+      overview: 'Created an editable, revision-bound Markdown review file.',
+      completeness: 'complete',
+      metrics: { changedFiles: 2, workspaceCopy: false },
+      findings: [],
+      outputs: ['/local/artifacts/review-studio-review-abc1234.md'],
+      artifacts: [{
+        id: 'artifact-report',
+        name: 'review-studio-review-abc1234.md',
+        mediaType: 'text/markdown',
+        sizeBytes: 460,
+        sha256: 'a'.repeat(64),
+        storagePath: '/local/artifacts/review-studio-review-abc1234.md',
+        provenance: 'review-studio/pr.create_review_file@2',
+        incomplete: false,
+      }],
+      reviewSessionId: null,
+      primaryReportArtifactId: 'artifact-report',
+      provenance: {
+        handler: 'review-studio/pr.create_review_file@1',
+        workspace: '/workspace/review-studio',
+        revision: 'abc1234',
+        sources: ['current local diff'],
+        networkUsed: false,
+        aiProvider: null,
+        aiModel: null,
+      },
+    };
+
+    // When
+    const result = analysisSummarySchema.safeParse(payload);
+
+    // Then
+    assert.equal(result.success, true);
+  });
+
   it('accepts a provider response with unset optional fields omitted', () => {
     const result = providerSchema.safeParse({
       id: 'openai',

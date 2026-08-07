@@ -2,6 +2,10 @@
 
 Release notes for Review Studio are recorded here. The package version is maintained in `pyproject.toml`.
 
+## 0.2.5 — 2026-08-07
+
+- Fixed persisted review-file results with nullable session and AI provenance fields so readable Markdown previews and download/copy controls are restored.
+
 ## 0.2.4 — 2026-08-07
 
 - Added readable Markdown report templates for every dashboard action, including terminal-state reports for blocked, failed, and cancelled jobs.
