@@ -299,7 +299,7 @@ export const analysisSummarySchema = z.object({
   dependencyGraph: dependencyGraphSchema.nullable().optional(),
   coverageOverlay: coverageOverlaySchema.nullable().optional(),
   diffTruncated: z.boolean().default(false),
-  reviewSessionId: z.string().optional(),
+  reviewSessionId: z.string().nullable().optional(),
   primaryReportArtifactId: z.string().nullable().optional(),
   provenance: z.object({
     handler: z.string(),
@@ -307,8 +307,8 @@ export const analysisSummarySchema = z.object({
     revision: z.string(),
     sources: z.array(z.string()),
     networkUsed: z.boolean(),
-    aiProvider: z.string().optional(),
-    aiModel: z.string().optional(),
+    aiProvider: z.string().nullable().optional(),
+    aiModel: z.string().nullable().optional(),
     worktreeDigest: z.string().optional(),
   }),
 });
