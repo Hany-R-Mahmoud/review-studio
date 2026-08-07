@@ -532,6 +532,12 @@ class JobService:
                 worktree_digest=workspace.worktree_digest,
             ),
         )
+        summary_payload = normalized_summary.model_dump(mode="json", by_alias=True)
+        if report_artifact is not None:
+            summary_payload["artifactId"] = report_artifact.id
+            summary_payload["artifactSha256"] = report_artifact.sha256
+        if summary.get("workspacePath"):
+            summary_payload["workspacePath"] = summary["workspacePath"]
         job = JobResponse(
             id=f"job-{uuid4().hex}",
             workspace_id=workspace.id,
@@ -551,7 +557,7 @@ class JobService:
             started_at=now,
             finished_at=now,
             exit_code=0,
-            summary=normalized_summary.model_dump(mode="json", by_alias=True),
+            summary=summary_payload,
         )
         await self._database.save_job(job)
         await self._record(job, Transition("Explicit local review-file write recorded"))
