@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from review_studio.handlers.context import RepositoryEvidence
 
 type Completeness = Literal["complete", "partial", "unknown"]
+type ResultStatus = Literal["succeeded", "failed", "blocked", "cancelled"]
 type FindingSeverity = Literal["critical", "high", "medium", "low", "info"]
 type FindingConfidence = Literal["verified", "inferred", "unknown"]
 type VerificationState = Literal["verified", "unverified", "unknown"]
@@ -115,8 +116,9 @@ class ChangeTopologyVisualization(ApiModel):
 class AnalysisSummary(ApiModel):
     """Normalized action result rendered by the dashboard."""
 
-    schema_version: int = 2
+    schema_version: int = 3
     action_id: str
+    result_status: ResultStatus = "succeeded"
     overview: str
     completeness: Completeness
     metrics: dict[str, JsonScalar]
@@ -129,6 +131,7 @@ class AnalysisSummary(ApiModel):
     coverage_overlay: CoverageOverlayResponse | None = None
     diff_truncated: bool = False
     review_session_id: str | None = None
+    primary_report_artifact_id: str | None = None
     provenance: AnalysisProvenance
 
 

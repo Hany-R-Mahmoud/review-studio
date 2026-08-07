@@ -2,6 +2,12 @@
 
 Release notes for Review Studio are recorded here. The package version is maintained in `pyproject.toml`.
 
+## 0.2.4 — 2026-08-07
+
+- Added readable Markdown report templates for every dashboard action, including terminal-state reports for blocked, failed, and cancelled jobs.
+- Added human-readable report preview, copy, and download controls with technical evidence kept as a separate supplemental export.
+- Standardized PR review issues as code snippet, reason, and suggested fix, with supporting regression coverage.
+
 ## 0.2.3 — 2026-08-07
 
 - Added concise human-readable PR review exports with prioritized findings, verification, checklist, and local draft content.

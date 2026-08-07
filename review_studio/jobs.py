@@ -8,7 +8,7 @@ from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from time import perf_counter
-from typing import Literal, cast, final, override
+from typing import Final, Literal, cast, final, override
 from urllib.parse import urlparse
 from uuid import uuid4
 
@@ -16,12 +16,13 @@ from anyio.to_thread import run_sync
 
 from review_studio.action_preview import COMMAND_ACTIONS, build_action_preview
 from review_studio.ai_context import build_ai_context, collect_action_evidence
-from review_studio.artifacts import render_review_markdown, write_artifact
+from review_studio.artifacts import render_action_markdown, render_review_markdown, write_artifact
 from review_studio.config import load_review_config
 from review_studio.database import Database
 from review_studio.handlers.dispatch import execute_action
 from review_studio.handlers.models import (
     ActionRequest,
+    AnalysisProvenance,
     AnalysisSummary,
     ArtifactEvidence,
     HandlerBlocked,
@@ -110,6 +111,9 @@ def _metric_str(metrics: Mapping[str, JsonScalar], key: str) -> str | None:
     return value if isinstance(value, str) else None
 
 
+ACTION_TITLES: Final[dict[str, str]] = {seed.id: seed.title for seed in ACTION_SEEDS}
+
+
 def _review_context(started: JobResponse, summary: AnalysisSummary) -> ReviewContextResponse:
     """Build the orientation contract from handler-owned revision metrics."""
     metrics = summary.metrics
@@ -132,9 +136,7 @@ def _review_context(started: JobResponse, summary: AnalysisSummary) -> ReviewCon
             or _metric_str(metrics, "baseRevision")
             or started.repository_state.revision
         ),
-        head_revision=(
-            _metric_str(metrics, "headRevision") or started.repository_state.revision
-        ),
+        head_revision=(_metric_str(metrics, "headRevision") or started.repository_state.revision),
         additions=_metric_int(metrics, "remotePatchAdditions" if github else "additions"),
         deletions=_metric_int(metrics, "remotePatchDeletions" if github else "deletions"),
         changed_file_count=_metric_int(metrics, "remotePatchFiles" if github else "changedFiles"),
@@ -452,6 +454,14 @@ class JobService:
         task = self._tasks.get(job_id)
         if task is not None:
             _ = task.cancel()
+        summary = self._attach_action_markdown(
+            job,
+            self._terminal_summary(
+                job,
+                "cancelled",
+                "The user cancelled this local job before it completed.",
+            ),
+        )
         cancelled = job.model_copy(
             update={
                 "status": "cancelled",
@@ -460,9 +470,11 @@ class JobService:
                 "finished_at": datetime.now(UTC).isoformat(),
                 "error_code": "CANCELLED_BY_USER",
                 "error_message": "The user cancelled this local job.",
+                "summary": summary.model_dump(mode="json", by_alias=True),
             }
         )
         await self._database.save_job(cancelled)
+        await self._save_summary_artifacts(cancelled, summary)
         await self._record(cancelled, Transition("Job cancelled", "warning"))
         _ = self._done.setdefault(job_id, asyncio.Event()).set()
         return cancelled
@@ -479,10 +491,47 @@ class JobService:
         action_id: str,
         input_data: dict[str, JsonValue],
         summary: dict[str, JsonValue],
+        report_artifact: ArtifactResponse | None = None,
     ) -> JobResponse:
         """Persist an audited terminal job for an explicit synchronous local write."""
         workspace = await run_sync(inspect_workspace, self._workspace_root)
         now = datetime.now(UTC).isoformat()
+        artifact_evidence = (
+            ArtifactEvidence(
+                id=report_artifact.id,
+                name=report_artifact.name,
+                media_type=report_artifact.media_type,
+                size_bytes=report_artifact.size_bytes,
+                sha256=report_artifact.sha256,
+                storage_path=report_artifact.storage_path,
+                provenance="review-studio/explicit-review-file",
+            )
+            if report_artifact is not None
+            else None
+        )
+        normalized_summary = AnalysisSummary(
+            action_id=action_id,
+            overview="Created the requested review Markdown file.",
+            completeness="complete",
+            metrics={"workspaceCopy": bool(summary.get("workspacePath"))},
+            findings=[],
+            outputs=(
+                [
+                    "A workspace copy was saved."
+                    if summary.get("workspacePath")
+                    else "Review Markdown was created.",
+                ]
+            ),
+            artifacts=[artifact_evidence] if artifact_evidence is not None else [],
+            primary_report_artifact_id=report_artifact.id if report_artifact is not None else None,
+            provenance=AnalysisProvenance(
+                handler=f"review-studio/{action_id}@explicit-write",
+                workspace=str(self._workspace_root),
+                revision=workspace.revision,
+                sources=["explicit local review-file request"],
+                worktree_digest=workspace.worktree_digest,
+            ),
+        )
         job = JobResponse(
             id=f"job-{uuid4().hex}",
             workspace_id=workspace.id,
@@ -502,7 +551,7 @@ class JobService:
             started_at=now,
             finished_at=now,
             exit_code=0,
-            summary=summary,
+            summary=normalized_summary.model_dump(mode="json", by_alias=True),
         )
         await self._database.save_job(job)
         await self._record(job, Transition("Explicit local review-file write recorded"))
@@ -624,9 +673,7 @@ class JobService:
                     triage_model=config.triage_model,
                     message="No repository change since the previous review; AI triage skipped.",
                 )
-        bundle = await run_sync(
-            build_ai_context, queued.action_id, evidence, succeeded.summary
-        )
+        bundle = await run_sync(build_ai_context, queued.action_id, evidence, succeeded.summary)
         expected_digest = queued.input.get("aiContextDigest")
         if not isinstance(expected_digest, str) or not expected_digest:
             return self._ai_unavailable(
@@ -642,9 +689,9 @@ class JobService:
             )
 
         daily_limit = int(await self._database.get_setting("ai_daily_call_limit", "25"))
-        start_of_day = datetime.now(UTC).replace(
-            hour=0, minute=0, second=0, microsecond=0
-        ).isoformat()
+        start_of_day = (
+            datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+        )
         calls_today = await self._database.count_ai_calls_since(start_of_day)
         if calls_today >= daily_limit:
             return self._ai_unavailable(
@@ -655,11 +702,7 @@ class JobService:
 
         provider_id = queued.input.get("providerId")
         model = queued.input.get("model")
-        model_override = (
-            model
-            if isinstance(model, str) and model.strip()
-            else config.review_model
-        )
+        model_override = model if isinstance(model, str) and model.strip() else config.review_model
         fallback_enabled = (
             await self._database.get_setting("ai_fallback_enabled", "true")
         ).lower() == "true"
@@ -843,9 +886,7 @@ class JobService:
         )
 
     @staticmethod
-    def _ai_unavailable(
-        succeeded: HandlerSucceeded, message: str, code: str
-    ) -> HandlerSucceeded:
+    def _ai_unavailable(succeeded: HandlerSucceeded, message: str, code: str) -> HandlerSucceeded:
         """Preserve deterministic success while surfacing an honest AI gap."""
         summary = succeeded.summary.model_copy(
             update={
@@ -885,6 +926,14 @@ class JobService:
 
     async def _fail_unexpected(self, queued: JobResponse) -> JobResponse:
         """Persist an opaque terminal failure for any unhandled job exception."""
+        summary = self._attach_action_markdown(
+            queued,
+            self._terminal_summary(
+                queued,
+                "failed",
+                "The local handler failed unexpectedly; retry explicitly.",
+            ),
+        )
         failed = queued.model_copy(
             update={
                 "status": "failed",
@@ -893,11 +942,57 @@ class JobService:
                 "finished_at": datetime.now(UTC).isoformat(),
                 "error_code": "UNEXPECTED_HANDLER_FAILURE",
                 "error_message": "The local handler failed unexpectedly; retry explicitly.",
+                "summary": summary.model_dump(mode="json", by_alias=True),
             }
         )
         await self._database.save_job(failed)
+        await self._save_summary_artifacts(failed, summary)
         await self._record(failed, Transition("Unexpected local failure", "error"))
         return failed
+
+    def _attach_action_markdown(
+        self, started: JobResponse, summary: AnalysisSummary
+    ) -> AnalysisSummary:
+        if summary.primary_report_artifact_id:
+            return summary
+        existing = next(
+            (artifact for artifact in summary.artifacts if artifact.media_type == "text/markdown"),
+            None,
+        )
+        if existing is not None:
+            return summary.model_copy(update={"primary_report_artifact_id": existing.id})
+        markdown = render_action_markdown(
+            summary,
+            ACTION_TITLES.get(started.action_id, "Review Studio action result"),
+        )
+        artifact = write_artifact(
+            self._artifact_root,
+            job_id=started.id,
+            review_id=None,
+            name=(
+                f"review-studio-{started.action_id.replace('.', '-')}-"
+                f"{started.repository_state.revision[:7]}.md"
+            ),
+            media_type="text/markdown",
+            content=markdown,
+        )
+        return summary.model_copy(
+            update={
+                "artifacts": [
+                    *summary.artifacts,
+                    ArtifactEvidence(
+                        id=artifact.id,
+                        name=artifact.name,
+                        media_type=artifact.media_type,
+                        size_bytes=artifact.size_bytes,
+                        sha256=artifact.sha256,
+                        storage_path=artifact.storage_path,
+                        provenance=f"review-studio/{started.action_id}@markdown",
+                    ),
+                ],
+                "primary_report_artifact_id": artifact.id,
+            }
+        )
 
     async def _complete_success(  # noqa: C901
         self, started: JobResponse, succeeded: HandlerSucceeded
@@ -994,12 +1089,17 @@ class JobService:
                     provenance="Review Studio full review renderer",
                 )
                 summary = summary.model_copy(
-                    update={"artifacts": [*summary.artifacts, artifact_evidence]}
+                    update={
+                        "artifacts": [*summary.artifacts, artifact_evidence],
+                        "primary_report_artifact_id": artifact.id,
+                    }
                 )
                 review = review.model_copy(
                     update={"summary": summary.model_dump(mode="json", by_alias=True)}
                 )
             await self._database.save_review(review)
+
+        summary = self._attach_action_markdown(started, summary)
 
         for artifact in summary.artifacts:
             await self._database.save_artifact(
@@ -1046,18 +1146,84 @@ class JobService:
         await self._record(completed, Transition(succeeded.messages[-1]))
         return completed
 
+    def _terminal_summary(
+        self,
+        job: JobResponse,
+        status: Literal["failed", "blocked", "cancelled"],
+        overview: str,
+        outputs: tuple[str, ...] = (),
+    ) -> AnalysisSummary:
+        """Build a typed report shell when no handler summary exists."""
+        return AnalysisSummary(
+            action_id=job.action_id,
+            result_status=status,
+            overview=overview,
+            completeness="unknown",
+            metrics={},
+            findings=[],
+            outputs=list(outputs),
+            provenance=AnalysisProvenance(
+                handler=f"review-studio/{job.action_id}@terminal",
+                workspace=str(self._workspace_root),
+                revision=job.repository_state.revision,
+                sources=["job terminal state"],
+                worktree_digest=job.repository_state.worktree_digest,
+            ),
+        )
+
+    async def _save_summary_artifacts(self, job: JobResponse, summary: AnalysisSummary) -> None:
+        for artifact in summary.artifacts:
+            await self._database.save_artifact(
+                ArtifactResponse(
+                    id=artifact.id,
+                    job_id=job.id,
+                    review_id=None,
+                    name=artifact.name,
+                    media_type=artifact.media_type,
+                    size_bytes=artifact.size_bytes,
+                    sha256=artifact.sha256,
+                    storage_path=artifact.storage_path,
+                    created_at=datetime.now(UTC).isoformat(),
+                )
+            )
+            await self._record(
+                job,
+                Transition(
+                    f"Artifact created: {artifact.name}",
+                    event_type="artifact",
+                    data={"artifactId": artifact.id, "name": artifact.name},
+                ),
+            )
+
     async def _complete_workspace(self, started: JobResponse) -> JobResponse:
         workspace = await run_sync(inspect_workspace, self._workspace_root)
         snapshot = await run_sync(inspect_git, self._workspace_root)
-        summary: dict[str, JsonValue] = {
-            "repositoryName": workspace.repository_name,
-            "branch": workspace.branch,
-            "revision": workspace.revision,
-            "dirty": workspace.dirty,
-            "worktreeDigest": workspace.worktree_digest,
-            "manifests": list(workspace.manifests),
-            "changedFiles": list(snapshot.changed_files),
-        }
+        summary = AnalysisSummary(
+            action_id=started.action_id,
+            overview=(
+                f"Inspected {workspace.repository_name or 'the selected workspace'}; "
+                f"the worktree is {'dirty' if workspace.dirty else 'clean'}."
+            ),
+            completeness="complete",
+            metrics={
+                "dirty": workspace.dirty,
+                "manifestCount": len(workspace.manifests),
+                "changedFiles": len(snapshot.changed_files),
+            },
+            findings=[],
+            outputs=[
+                *(f"Manifest: {manifest}" for manifest in workspace.manifests),
+                *(f"Changed file: {path}" for path in snapshot.changed_files),
+            ],
+            provenance=AnalysisProvenance(
+                handler=f"review-studio/{started.action_id}@workspace",
+                workspace=str(self._workspace_root),
+                revision=workspace.revision,
+                sources=["workspace inspection", "git status"],
+                worktree_digest=workspace.worktree_digest,
+            ),
+        )
+        summary = self._attach_action_markdown(started, summary)
         completed = started.model_copy(
             update={
                 "status": "succeeded",
@@ -1065,14 +1231,23 @@ class JobService:
                 "phase": "Completed",
                 "finished_at": datetime.now(UTC).isoformat(),
                 "exit_code": 0,
-                "summary": summary,
+                "summary": summary.model_dump(mode="json", by_alias=True),
             }
         )
         await self._database.save_job(completed)
+        await self._save_summary_artifacts(completed, summary)
         await self._record(completed, Transition("Workspace evidence refreshed"))
         return completed
 
     async def _complete_failure(self, started: JobResponse, failed: HandlerFailed) -> JobResponse:
+        summary = self._attach_action_markdown(
+            started,
+            (
+                failed.summary.model_copy(update={"result_status": "failed"})
+                if failed.summary is not None
+                else self._terminal_summary(started, "failed", failed.message)
+            ),
+        )
         result = started.model_copy(
             update={
                 "status": "failed",
@@ -1082,14 +1257,11 @@ class JobService:
                 "exit_code": failed.exit_code,
                 "error_code": failed.code,
                 "error_message": failed.message,
-                "summary": (
-                    failed.summary.model_dump(mode="json", by_alias=True)
-                    if failed.summary is not None
-                    else None
-                ),
+                "summary": summary.model_dump(mode="json", by_alias=True),
             }
         )
         await self._database.save_job(result)
+        await self._save_summary_artifacts(result, summary)
         await self._record(result, Transition(failed.messages[-1], "warning"))
         return result
 
@@ -1099,6 +1271,10 @@ class JobService:
     async def _block(
         self, job: JobResponse, code: str, message: str, event_message: str | None = None
     ) -> JobResponse:
+        summary = self._attach_action_markdown(
+            job,
+            self._terminal_summary(job, "blocked", message, (message,)),
+        )
         blocked = job.model_copy(
             update={
                 "status": "blocked",
@@ -1107,9 +1283,11 @@ class JobService:
                 "finished_at": datetime.now(UTC).isoformat(),
                 "error_code": code,
                 "error_message": message,
+                "summary": summary.model_dump(mode="json", by_alias=True),
             }
         )
         await self._database.save_job(blocked)
+        await self._save_summary_artifacts(blocked, summary)
         await self._record(blocked, Transition(event_message or message, "warning"))
         return blocked
 

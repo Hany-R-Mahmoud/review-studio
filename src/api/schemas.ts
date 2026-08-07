@@ -233,6 +233,7 @@ const repositoryStateSchema = z.object({
 export const analysisSummarySchema = z.object({
   schemaVersion: z.number().int().positive(),
   actionId: z.string(),
+  resultStatus: z.enum(['succeeded', 'failed', 'blocked', 'cancelled']).default('succeeded'),
   overview: z.string(),
   completeness: z.enum(['complete', 'partial', 'unknown']),
   metrics: z.record(
@@ -299,6 +300,7 @@ export const analysisSummarySchema = z.object({
   coverageOverlay: coverageOverlaySchema.nullable().optional(),
   diffTruncated: z.boolean().default(false),
   reviewSessionId: z.string().optional(),
+  primaryReportArtifactId: z.string().nullable().optional(),
   provenance: z.object({
     handler: z.string(),
     workspace: z.string(),

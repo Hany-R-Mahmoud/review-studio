@@ -180,7 +180,7 @@ def test_local_diff_analysis_returns_structured_evidence(tmp_path: Path) -> None
     summary = AnalysisSummary.model_validate(payload.summary)
     assert status_code == 202
     assert payload.status == "succeeded"
-    assert summary.schema_version == 2
+    assert summary.schema_version == 3
     assert summary.action_id == "pr.analyze_local"
     assert summary.metrics["changedFiles"] == 1
     assert (
@@ -233,12 +233,30 @@ def test_full_review_writes_evidence_markdown_and_excludes_generated_bundles(
     assert "## Review outcome" in downloaded.text
     assert "## Change at a glance" in downloaded.text
     assert "## What changed" in downloaded.text
+    assert "## Issues requiring action" in downloaded.text
+    assert "**Code snippet**" in downloaded.text
+    assert "**Reason**" in downloaded.text
+    assert "**Suggested fix**" in downloaded.text
+    assert downloaded.text.index("**Code snippet**") < downloaded.text.index("**Reason**")
+    assert downloaded.text.index("**Reason**") < downloaded.text.index("**Suggested fix**")
     assert "## Verification" in downloaded.text
-    assert "## Evidence and provenance" in downloaded.text
+    assert "## Review notes" in downloaded.text
+    assert "## Evidence and provenance" not in downloaded.text
+    assert "Worktree fingerprint" not in downloaded.text
+    assert "Revision:" not in downloaded.text
     assert evidence_download.status_code == 200
-    assert "Code evidence:" in evidence_download.text
+    assert "## Issues" in evidence_download.text
+    assert "**Code snippet**" in evidence_download.text
+    assert "**Reason**" in evidence_download.text
+    assert "**Suggested fix**" in evidence_download.text
+    assert evidence_download.text.index("**Code snippet**") < evidence_download.text.index(
+        "**Reason**"
+    )
+    assert evidence_download.text.index("**Reason**") < evidence_download.text.index(
+        "**Suggested fix**"
+    )
     assert "Rule: `security/dynamic-code-execution`" in evidence_download.text
-    assert "Validation:" in evidence_download.text
+    assert "**Validate with:**" in evidence_download.text
     assert all(".next/" not in str(finding.path) for finding in summary.findings)
 
 
@@ -251,6 +269,7 @@ def test_visualize_pr_changes_returns_a_renderable_change_topology(
     application = create_app(
         workspace_root=workspace_root,
         database_path=tmp_path / "review-studio.sqlite3",
+        artifact_directory=tmp_path / "artifacts",
     )
 
     # When: the visualization action runs through the public job API.
@@ -269,6 +288,14 @@ def test_visualize_pr_changes_returns_a_renderable_change_topology(
     assert graph.edges[0].kind == "directory_membership"
     assert graph.edges[0].source.startswith("file:")
     assert graph.edges[0].target.startswith("directory:")
+    assert len(summary.artifacts) == 1
+    artifact = summary.artifacts[0]
+    with TestClient(application) as client:
+        downloaded = client.get(f"/api/artifacts/{artifact.id}/download")
+    assert downloaded.status_code == 200
+    assert downloaded.text.startswith("# Visualize PR Changes")
+    assert "## Visual summary" in downloaded.text
+    assert "worktreeDigest" not in downloaded.text
 
 
 def test_local_diff_analysis_includes_branch_commits_when_base_is_selected(
@@ -341,6 +368,72 @@ def test_local_diff_analysis_blocks_an_unknown_base_branch(tmp_path: Path) -> No
     # Then: execution stops with a precise prerequisite result.
     assert payload.status == "blocked"
     assert payload.error_code == "BASE_BRANCH_NOT_FOUND"
+
+
+@pytest.mark.parametrize(
+    ("action_id", "expected_heading"),
+    [
+        ("workspace.inspect", "# Inspect Workspace Structure"),
+        ("workspace.git_status", "# Check Git Status"),
+    ],
+)
+def test_workspace_actions_persist_primary_human_report(
+    tmp_path: Path, action_id: str, expected_heading: str
+) -> None:
+    # Given: a local repository with workspace and Git evidence.
+    workspace_root = tmp_path / "repo"
+    make_analysis_workspace(workspace_root)
+    application = create_app(
+        workspace_root=workspace_root,
+        database_path=tmp_path / "review-studio.sqlite3",
+        artifact_directory=tmp_path / "artifacts",
+    )
+
+    # When: a workspace action completes through the public job API.
+    with TestClient(application) as client:
+        _, payload = run_job(client, action_id)
+        assert payload.summary is not None
+        summary = AnalysisSummary.model_validate(payload.summary)
+        assert summary.primary_report_artifact_id is not None
+        downloaded = client.get(
+            f"/api/artifacts/{summary.primary_report_artifact_id}/download"
+        )
+
+    # Then: the primary result is Markdown details without implementation metadata.
+    assert payload.status == "succeeded"
+    assert downloaded.status_code == 200
+    assert downloaded.text.startswith(expected_heading)
+    assert "Manifest: package.json" in downloaded.text
+    assert "worktreeDigest" not in downloaded.text
+    assert '"metrics"' not in downloaded.text
+
+
+def test_blocked_action_persists_human_report(tmp_path: Path) -> None:
+    # Given: a local repository without the requested comparison branch.
+    workspace_root = tmp_path / "repo"
+    make_analysis_workspace(workspace_root)
+    application = create_app(
+        workspace_root=workspace_root,
+        database_path=tmp_path / "review-studio.sqlite3",
+        artifact_directory=tmp_path / "artifacts",
+    )
+
+    # When: an action is blocked by an unavailable prerequisite.
+    with TestClient(application) as client:
+        _, payload = run_job(client, "pr.analyze_local", {"baseBranch": "missing/base"})
+        assert payload.summary is not None
+        summary = AnalysisSummary.model_validate(payload.summary)
+        assert summary.primary_report_artifact_id is not None
+        downloaded = client.get(
+            f"/api/artifacts/{summary.primary_report_artifact_id}/download"
+        )
+
+    # Then: the user receives a readable terminal-state explanation.
+    assert payload.status == "blocked"
+    assert summary.result_status == "blocked"
+    assert downloaded.status_code == 200
+    assert "## Outcome" in downloaded.text
+    assert "could not resolve base branch" in downloaded.text.lower()
 
 
 def test_every_analysis_action_has_a_concrete_handler_result(tmp_path: Path) -> None:

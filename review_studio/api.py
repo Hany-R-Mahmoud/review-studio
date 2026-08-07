@@ -368,9 +368,7 @@ def register_ai_routes(application: FastAPI, database: Database, root: Path) -> 
     async def _preview(payload: AIContextPreviewRequest) -> AIContextPreviewResponse:
         if payload.action_id not in AI_ENRICHABLE_ACTIONS:
             raise HTTPException(status_code=422, detail="Action does not support AI enhancement")
-        evidence = await run_sync(
-            collect_action_evidence, root, payload.input, payload.action_id
-        )
+        evidence = await run_sync(collect_action_evidence, root, payload.input, payload.action_id)
         outcome = await run_sync(
             execute_action,
             ActionRequest(
@@ -385,11 +383,7 @@ def register_ai_routes(application: FastAPI, database: Database, root: Path) -> 
         providers = await database.list_providers()
         requested = payload.input.get("providerId")
         provider = next(
-            (
-                item
-                for item in providers
-                if isinstance(requested, str) and item.id == requested
-            ),
+            (item for item in providers if isinstance(requested, str) and item.id == requested),
             next((item for item in providers if item.is_default), None),
         )
         model_override = payload.input.get("model")
@@ -410,18 +404,14 @@ def register_ai_routes(application: FastAPI, database: Database, root: Path) -> 
                 if isinstance(model_override, str) and model_override.strip()
                 else (provider.model if provider is not None else None)
             ),
-            endpoint_host=(
-                urlparse(provider.endpoint).hostname if provider is not None else None
-            ),
+            endpoint_host=(urlparse(provider.endpoint).hostname if provider is not None else None),
             privacy_boundary=(
                 "Only the listed, bounded, secret-redacted context is eligible for the "
                 "configured provider request. Repository text is treated as untrusted data."
             ),
         )
 
-    async def _usage(
-        limit: int = 100, cursor: str | None = None
-    ) -> AIUsagePageResponse:
+    async def _usage(limit: int = 100, cursor: str | None = None) -> AIUsagePageResponse:
         bounded_limit = max(1, min(limit, 100))
         items, has_more = await database.page_ai_usage(
             limit=bounded_limit, after=_decode_job_cursor(cursor)
@@ -496,9 +486,7 @@ def register_review_routes(  # noqa: C901, PLR0915
             raise HTTPException(status_code=404, detail="Finding not found")
         return finding
 
-    async def _patch_draft(
-        review_id: str, payload: ReviewDraftPatchRequest
-    ) -> ReviewDraftResponse:
+    async def _patch_draft(review_id: str, payload: ReviewDraftPatchRequest) -> ReviewDraftResponse:
         try:
             _ = await _get_review(review_id)
             return await database.save_draft(review_id, payload)
@@ -547,6 +535,7 @@ def register_review_routes(  # noqa: C901, PLR0915
                 "artifactSha256": artifact.sha256,
                 "workspacePath": workspace_path,
             },
+            report_artifact=artifact,
         )
         return artifact
 

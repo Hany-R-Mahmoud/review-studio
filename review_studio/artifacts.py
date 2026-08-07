@@ -4,12 +4,14 @@ import os
 import re
 import tempfile
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 from uuid import uuid4
 
+from review_studio.handlers.models import AnalysisSummary
 from review_studio.schemas import ArtifactResponse, ReviewFindingResponse, ReviewSessionResponse
 
 SAFE_NAME: Final[re.Pattern[str]] = re.compile(r"[^a-zA-Z0-9._-]+")
@@ -95,11 +97,315 @@ def _line_number(payload: Mapping[str, object]) -> int:
     return line if isinstance(line, int) else 0
 
 
+def _code_evidence(payload: Mapping[str, object]) -> str | None:
+    evidence = payload.get("codeSnippet") or payload.get("hunk")
+    return str(evidence) if evidence else None
+
+
+def _render_issue_payload(
+    payload: Mapping[str, object],
+    issue_number: int,
+    *,
+    include_validation: bool,
+    include_technical: bool = False,
+) -> list[str]:
+    severity = str(payload.get("severity", "info")).upper()
+    title = payload.get("title", "Finding")
+    code_evidence = _code_evidence(payload)
+    reason = payload.get("explanation", "Review the linked evidence.")
+    impact = payload.get("impact")
+    recommendation = payload.get("recommendation", "Review the linked evidence.")
+    lines = [
+        f"### Issue {issue_number} — [{severity}] {title}",
+        "",
+        f"Location: `{_location(payload)}`",
+        "",
+        "**Code snippet**",
+        "",
+    ]
+    if code_evidence:
+        lines.extend(["```text", code_evidence, "```"])
+    else:
+        lines.append("_No code snippet was captured for this finding._")
+    lines.extend(["", "**Reason**", "", str(reason)])
+    if impact:
+        lines.extend(["", f"**Impact:** {impact}"])
+    lines.extend(["", "**Suggested fix**", "", str(recommendation)])
+    if include_validation and payload.get("validationHint"):
+        lines.extend(["", f"**Validate with:** {payload['validationHint']}"])
+    if include_technical:
+        lines.extend(
+            [
+                "",
+                (
+                    f"Confidence: `{payload.get('confidence', 'unknown')}` · "
+                    f"Verification: `{payload.get('verificationState', 'unverified')}` · "
+                    f"Rule: `{payload.get('ruleId', 'unspecified')}`"
+                ),
+            ]
+        )
+    lines.append("")
+    return lines
+
+
+def _render_issue(
+    finding: ReviewFindingResponse,
+    issue_number: int,
+    *,
+    include_validation: bool,
+    include_technical: bool = False,
+) -> list[str]:
+    return _render_issue_payload(
+        finding.payload,
+        issue_number,
+        include_validation=include_validation,
+        include_technical=include_technical,
+    )
+
+
+def _render_output(lines: list[str], output: str) -> None:
+    if "\n" in output:
+        lines.extend(["```text", output.rstrip(), "```", ""])
+    else:
+        lines.extend([f"- {output}", ""])
+
+
+@dataclass(frozen=True, slots=True)
+class ActionReportTemplate:
+    """Explicit section order for one dashboard action report."""
+
+    sections: tuple[str, ...]
+    output_mode: Literal["none", "list", "blocks"] = "none"
+    output_heading: str = "Details"
+
+
+# Every registered action has a deliberate human-report shape. Shared section
+# renderers keep output consistent without flattening reviews, plans,
+# inventories, and command results into one generic document.
+ACTION_REPORT_TEMPLATES: Final[dict[str, ActionReportTemplate]] = {
+    "pr.analyze_local": ActionReportTemplate(
+        ("metrics", "files", "issues", "outputs"), "list", "Reviewer focus"
+    ),
+    "pr.analyze_github": ActionReportTemplate(
+        ("metrics", "files", "issues", "outputs"), "list", "Reviewer focus"
+    ),
+    "pr.build_visuals": ActionReportTemplate(
+        ("metrics", "visual", "outputs"), "list", "Changed files"
+    ),
+    "pr.generate_summary": ActionReportTemplate(
+        ("metrics", "files", "outputs"), "none", "Verification"
+    ),
+    "pr.create_review_file": ActionReportTemplate(
+        ("metrics", "files", "outputs"), "none", "Next step"
+    ),
+    "pr.export_report": ActionReportTemplate(("metrics",), "none", "Exported formats"),
+    "review.run_full": ActionReportTemplate(
+        ("metrics", "files", "issues", "coverage", "outputs"), "list", "Analysis results"
+    ),
+    "complexity.scan": ActionReportTemplate(("metrics", "issues", "outputs"), "list", "Hotspots"),
+    "complexity.create_refactor_plan": ActionReportTemplate(
+        ("metrics", "outputs"), "list", "Refactor steps"
+    ),
+    "test.select_affected": ActionReportTemplate(("metrics", "outputs"), "list", "Selected tests"),
+    "test.analyze_coverage": ActionReportTemplate(("metrics", "coverage"), "none"),
+    "test.generate_focused": ActionReportTemplate(
+        ("metrics", "outputs"), "list", "Focused test proposals"
+    ),
+    "test.diagnose_failure": ActionReportTemplate(("metrics", "issues"), "none"),
+    "lint.run": ActionReportTemplate(("metrics", "outputs"), "blocks", "Lint diagnostics"),
+    "lint.evaluate_gate": ActionReportTemplate(
+        ("metrics", "outputs"), "blocks", "Gate diagnostics"
+    ),
+    "deadcode.scan": ActionReportTemplate(
+        ("metrics", "issues", "outputs"), "list", "Analyzer notes"
+    ),
+    "dependency.audit_vulnerabilities": ActionReportTemplate(
+        ("metrics", "issues", "outputs"), "list", "Dependency inventory"
+    ),
+    "dependency.plan_upgrade": ActionReportTemplate(
+        ("metrics", "outputs"), "list", "Upgrade steps"
+    ),
+    "type.scan": ActionReportTemplate(("metrics", "issues", "outputs"), "list", "Analyzer notes"),
+    "docs.scan_missing": ActionReportTemplate(
+        ("metrics", "issues", "outputs"), "list", "Analyzer notes"
+    ),
+    "security.scan_secrets": ActionReportTemplate(("metrics", "issues"), "none"),
+    "security.review": ActionReportTemplate(("metrics", "issues"), "none"),
+    "security.create_remediation_plan": ActionReportTemplate(
+        ("metrics", "outputs"), "list", "Remediation steps"
+    ),
+    "runtime.import_logs": ActionReportTemplate(("metrics", "outputs"), "list", "Failure clusters"),
+    "runtime.explain_cluster": ActionReportTemplate(
+        ("metrics", "outputs"), "blocks", "Redacted evidence"
+    ),
+    "verification.discover_checks": ActionReportTemplate(
+        ("metrics", "outputs"), "list", "Approved checks"
+    ),
+    "verification.run_checks": ActionReportTemplate(
+        ("metrics", "outputs"), "blocks", "Check results"
+    ),
+    "release.evaluate_readiness": ActionReportTemplate(
+        ("metrics", "outputs"), "list", "Blockers and next steps"
+    ),
+    "workspace.inspect": ActionReportTemplate(
+        ("metrics", "files", "outputs"), "list", "Workspace details"
+    ),
+    "workspace.git_status": ActionReportTemplate(
+        ("metrics", "files", "outputs"), "list", "Git status details"
+    ),
+}
+
+REPORT_METADATA_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        "comparisonRevision",
+        "comparisonMode",
+        "baseBranch",
+        "baseRevision",
+        "headRevision",
+        "url",
+        "prNumber",
+        "remotePatchFiles",
+        "remotePatchAdditions",
+        "remotePatchDeletions",
+        "aiFindings",
+        "aiEnhancementFailed",
+        "aiEnhancementSkipped",
+        "triagePreviousReview",
+    }
+)
+
+
+def _metric_label(key: str) -> str:
+    spaced = re.sub(r"(?<!^)([A-Z])", r" \1", key).replace("_", " ")
+    return spaced[:1].upper() + spaced[1:]
+
+
+def _report_metrics(summary: AnalysisSummary) -> list[tuple[str, object]]:
+    return [
+        (_metric_label(key), value)
+        for key, value in summary.metrics.items()
+        if key not in REPORT_METADATA_KEYS
+        and not any(
+            token in key.lower() for token in ("digest", "revision", "provider", "model", "schema")
+        )
+    ]
+
+
+def _render_report_section(lines: list[str], heading: str, body: list[str]) -> None:
+    if body:
+        lines.extend([f"## {heading}", "", *body, ""])
+
+
+def _render_action_metrics(summary: AnalysisSummary) -> list[str]:
+    return [f"- **{label}:** `{value}`" for label, value in _report_metrics(summary)]
+
+
+def _render_action_files(summary: AnalysisSummary) -> list[str]:
+    return [
+        f"- `{file.path}` (+{file.additions} / -{file.deletions})"
+        for file in summary.files[:MAX_HANDOFF_FILES]
+    ]
+
+
+def _render_action_issues(summary: AnalysisSummary) -> list[str]:
+    if not summary.findings:
+        return ["No issues were reported by this action."]
+    lines: list[str] = []
+    for issue_number, finding in enumerate(summary.findings, start=1):
+        lines.extend(
+            _render_issue_payload(
+                finding.model_dump(mode="json", by_alias=True),
+                issue_number,
+                include_validation=True,
+            )
+        )
+    return lines
+
+
+def _render_action_visuals(summary: AnalysisSummary) -> list[str]:
+    lines: list[str] = []
+    for visualization in summary.visualizations:
+        lines.extend([f"### {visualization.title}", "", visualization.description, ""])
+        files = [node for node in visualization.nodes if node.kind == "file"]
+        lines.extend(
+            f"- `{node.path or node.label}`: +{node.additions or 0} / -{node.deletions or 0} lines"
+            for node in files[:MAX_HANDOFF_FILES]
+        )
+    return lines
+
+
+def _render_action_coverage(summary: AnalysisSummary) -> list[str]:
+    coverage = summary.coverage_overlay
+    if coverage is None:
+        return []
+    lines = [
+        (
+            f"- **Covered changed lines:** `{coverage.changed_lines_covered}` "
+            f"of `{coverage.changed_lines}`"
+        ),
+        (
+            f"- **Covered executable lines:** `{coverage.covered_lines}` "
+            f"of `{coverage.executable_lines}`"
+        ),
+    ]
+    uncovered = [
+        f"- `{item.path}:{item.line}`" for item in coverage.lines if item.changed and item.hits == 0
+    ]
+    if uncovered:
+        lines.extend(["", "Uncovered changed lines:", "", *uncovered[:MAX_HANDOFF_FILES]])
+    return lines
+
+
+def _render_action_outputs(summary: AnalysisSummary, template: ActionReportTemplate) -> list[str]:
+    outputs = summary.outputs[:MAX_HANDOFF_FILES]
+    if not outputs or template.output_mode == "none":
+        return []
+    if template.output_mode == "blocks":
+        lines: list[str] = []
+        for index, output in enumerate(outputs, start=1):
+            lines.extend([f"### Result {index}", ""])
+            _render_output(lines, output)
+        return lines
+    return [f"- {output}" for output in outputs]
+
+
+def render_action_markdown(summary: AnalysisSummary, title: str) -> str:
+    """Render an explicit action-specific report without metadata noise."""
+    template = ACTION_REPORT_TEMPLATES.get(
+        summary.action_id,
+        ActionReportTemplate(("metrics", "issues", "outputs"), "blocks"),
+    )
+    lines = [f"# {title}", "", summary.overview.strip(), ""]
+    if summary.result_status != "succeeded":
+        status_message = {
+            "failed": "The action failed after producing the details below.",
+            "blocked": "The action could not run with the available prerequisites.",
+            "cancelled": "The action was cancelled before a complete result was produced.",
+        }.get(summary.result_status, "The action did not complete successfully.")
+        _render_report_section(lines, "Outcome", [status_message])
+    for section in template.sections:
+        if section == "metrics":
+            _render_report_section(lines, "Result details", _render_action_metrics(summary))
+        elif section == "files":
+            _render_report_section(lines, "Changed files", _render_action_files(summary))
+        elif section == "issues":
+            _render_report_section(lines, "Issues", _render_action_issues(summary))
+        elif section == "visual":
+            _render_report_section(lines, "Visual summary", _render_action_visuals(summary))
+        elif section == "coverage":
+            _render_report_section(lines, "Coverage impact", _render_action_coverage(summary))
+        elif section == "outputs":
+            _render_report_section(
+                lines,
+                template.output_heading,
+                _render_action_outputs(summary, template),
+            )
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def _render_checklist(review: ReviewSessionResponse) -> list[str]:
     checklist = (
-        [(item.label, item.checked) for item in review.draft.checklist]
-        if review.draft
-        else []
+        [(item.label, item.checked) for item in review.draft.checklist] if review.draft else []
     )
     if not checklist:
         checklist = [
@@ -130,7 +436,6 @@ def render_review_markdown(review: ReviewSessionResponse) -> str:
         "",
         "## Change at a glance",
         "",
-        f"- Revision: `{review.head_revision}`",
         f"- Files changed: `{len(review.files)}`",
         (
             f"- Diff: `+{review.context.additions if review.context else 0} / "
@@ -159,34 +464,21 @@ def render_review_markdown(review: ReviewSessionResponse) -> str:
             "",
             draft_summary or overview,
             "",
-            "## Findings requiring action",
+            "## Issues requiring action",
             "",
         ]
     )
     if not active:
-        lines.append("No open findings. This is not proof that the change is risk-free.")
-    for finding in active:
-        payload = finding.payload
-        severity = str(payload.get("severity", "info")).upper()
-        impact = payload.get("impact", payload.get("explanation", "Review the linked evidence."))
-        recommendation = payload.get("recommendation", "Review the linked evidence.")
+        lines.append("No open issues. This is not proof that the change is risk-free.")
+    for issue_number, finding in enumerate(active, start=1):
         lines.extend(
-            [
-                f"### [{severity}] {payload.get('title', 'Finding')}",
-                "",
-                f"- Location: `{_location(payload)}`",
-                f"- Why it matters: {impact}",
-                f"- Recommended change: {recommendation}",
-                (
-                    f"- Confidence: `{payload.get('confidence', 'unknown')}` · "
-                    f"Verification: `{payload.get('verificationState', 'unverified')}`"
-                ),
-                "",
-            ]
+            _render_issue(
+                finding,
+                issue_number,
+                include_validation=True,
+                include_technical=False,
+            )
         )
-        validation_hint = payload.get("validationHint")
-        if validation_hint:
-            lines.extend([f"- Validate with: {validation_hint}", ""])
     lines.extend(["## Verification", ""])
     outputs = review.summary.get("outputs")
     if isinstance(outputs, list) and outputs:
@@ -211,13 +503,9 @@ def render_review_markdown(review: ReviewSessionResponse) -> str:
     lines.extend(
         [
             "",
-            "## Evidence and provenance",
+            "## Review notes",
             "",
-            f"- Review: `{review.id}`",
-            f"- Job: `{review.job_id}`",
-            f"- Worktree fingerprint: `{review.worktree_digest}`",
-            f"- Generated locally by Review Studio from revision `{review.head_revision}`.",
-            "- AI-assisted findings remain unverified until deterministic evidence supports them.",
+            "AI-assisted findings remain unverified until deterministic evidence supports them.",
         ]
     )
     return "\n".join(lines).rstrip() + "\n"
@@ -242,42 +530,20 @@ def render_evidence_markdown(review: ReviewSessionResponse) -> str:
         "- Completeness: " + str(review.summary.get("completeness", "unknown")),
         "- Open findings: " + str(len(active)),
         "",
-        "## Findings",
+        "## Issues",
         "",
     ]
     if not active:
-        lines.append("No open findings. This is not proof that the change is risk-free.")
-    for finding in active:
-        payload = finding.payload
-        location = str(payload.get("path") or "General review")
-        if payload.get("line"):
-            location = f"{location}:{payload['line']}"
+        lines.append("No open issues. This is not proof that the change is risk-free.")
+    for issue_number, finding in enumerate(active, start=1):
         lines.extend(
-            [
-                (
-                    "### "
-                    f"[{str(payload.get('severity', 'info')).upper()}] "
-                    f"{payload.get('title', 'Finding')}"
-                ),
-                "",
-                f"- Evidence: `{location}`",
-                f"- Confidence: {payload.get('confidence', 'unknown')}",
-                f"- Verification: {payload.get('verificationState', 'unverified')}",
-                f"- Rule: `{payload.get('ruleId', 'unspecified')}`",
-                f"- Impact: {payload.get('impact', 'Review the linked evidence.')}",
-                "",
-                str(payload.get("explanation", "")),
-                "",
-                f"Recommendation: {payload.get('recommendation', 'Review the linked evidence.')}",
-                "",
-            ]
+            _render_issue(
+                finding,
+                issue_number,
+                include_validation=True,
+                include_technical=True,
+            )
         )
-        validation_hint = payload.get("validationHint")
-        code_evidence = payload.get("codeSnippet") or payload.get("hunk")
-        if validation_hint:
-            lines.extend([f"Validation: {validation_hint}", ""])
-        if code_evidence:
-            lines.extend(["Code evidence:", "", "```text", str(code_evidence), "```", ""])
     lines.extend(
         [
             "## Known unknowns",
