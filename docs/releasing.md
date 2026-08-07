@@ -65,6 +65,8 @@ git push origin main v0.2.0
 
 Replace `0.2.0` with the version actually selected. A tag is recommended for traceability, but the workflow publishes the checked-out commit and does not require a tag.
 
+If branch protection requires pull requests, push the release branch instead, open a PR into `main`, wait for the required checks, and merge it before dispatching the publish workflow. Keep the release tag on the verified release commit used by the workflow.
+
 ## 4. Publish to TestPyPI first
 
 In GitHub, open **Actions → Publish Review Studio → Run workflow**, choose `testpypi`, and run it from the release commit. The workflow builds the dashboard, checks the lockfile, runs the full check command, builds the wheel and source distribution, and publishes through the configured Trusted Publisher.
