@@ -63,6 +63,30 @@ describe('API boundary schemas', () => {
     assert.equal(result.success, true);
   });
 
+  it('accepts a terminal result with a primary readable report', () => {
+    const result = analysisSummarySchema.safeParse({
+      schemaVersion: 3,
+      actionId: 'workspace.inspect',
+      resultStatus: 'blocked',
+      overview: 'A prerequisite is missing.',
+      completeness: 'unknown',
+      metrics: {},
+      findings: [],
+      outputs: ['Retry after selecting a readable workspace.'],
+      artifacts: [],
+      primaryReportArtifactId: 'artifact-report',
+      provenance: {
+        handler: 'review-studio/workspace.inspect@terminal',
+        workspace: '/workspace/review-studio',
+        revision: 'abc123',
+        sources: ['job terminal state'],
+        networkUsed: false,
+      },
+    });
+
+    assert.equal(result.success, true);
+  });
+
   it('accepts a provider response with unset optional fields omitted', () => {
     const result = providerSchema.safeParse({
       id: 'openai',

@@ -524,10 +524,14 @@ class FindingPatchRequest(ApiModel):
     reason: str | None = Field(default=None, max_length=1000)
 
 
+ReviewExportVariant = Literal["human", "evidence"]
+
+
 class ReviewFileRequest(ApiModel):
     """Explicit review-file creation options."""
 
     save_to_workspace: bool = False
+    variant: ReviewExportVariant = "human"
 
 
 class ArtifactResponse(ApiModel):

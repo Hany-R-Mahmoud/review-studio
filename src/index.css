@@ -1343,6 +1343,63 @@ dd svg {
   max-inline-size: 72ch;
 }
 
+.report-preview {
+  background: var(--surface-inset);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  margin-block: var(--space-8);
+  padding: var(--space-8);
+}
+
+.report-preview__header {
+  align-items: center;
+  display: flex;
+  gap: var(--space-7);
+  justify-content: space-between;
+}
+
+.report-preview__header h3 {
+  font-size: var(--text-lg);
+  margin-block-start: var(--space-2);
+}
+
+.report-markdown {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+  color: var(--ink-soft);
+  line-height: 1.65;
+  margin-block-start: var(--space-7);
+  max-inline-size: 88ch;
+  overflow-wrap: anywhere;
+  padding: clamp(var(--space-7), 4vw, calc(var(--space-8) * 2));
+}
+
+.report-markdown h1,
+.report-markdown h2,
+.report-markdown h3 {
+  color: var(--ink);
+  line-height: 1.2;
+  margin-block: var(--space-8) var(--space-5);
+}
+
+.report-markdown h1 { font-size: var(--text-3xl); margin-block-start: 0; }
+.report-markdown h2 { border-block-start: 1px solid var(--line); font-size: var(--text-xl); padding-block-start: var(--space-7); }
+.report-markdown h3 { font-size: var(--text-lg); }
+.report-markdown p,
+.report-markdown ul,
+.report-markdown ol { margin-block: var(--space-5); }
+.report-markdown li { margin-block: var(--space-3); }
+.report-markdown code { font-family: var(--font-mono); font-size: 0.92em; }
+.report-markdown pre {
+  background: var(--code-bg);
+  border-radius: var(--radius-xs);
+  color: var(--code-fg);
+  overflow: auto;
+  padding: var(--space-7);
+  white-space: pre;
+}
+
 .change-topology {
   border-block-start: 1px solid var(--line);
   margin-block-start: var(--space-7);
@@ -1493,6 +1550,23 @@ dd svg {
 .report-downloads svg {
   block-size: 14px;
   inline-size: 14px;
+}
+
+.secondary-exports {
+  border-top: 1px solid var(--line);
+  margin-block-start: var(--space-7);
+  padding-block-start: var(--space-5);
+}
+
+.secondary-exports summary {
+  color: var(--muted);
+  cursor: pointer;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.secondary-exports .report-downloads {
+  margin-block-start: var(--space-5);
 }
 
 .result-provenance summary {
@@ -1759,6 +1833,24 @@ dd svg {
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
+}
+
+.pr-export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  justify-content: flex-end;
+}
+
+.review-export-status {
+  color: var(--success);
+  font-size: var(--text-sm);
+  max-inline-size: 34rem;
+  text-align: end;
+}
+
+.review-export-status--error {
+  color: var(--danger);
 }
 
 .state-chip,
@@ -2070,6 +2162,19 @@ dd svg {
 }
 
 @media (max-width: 720px) {
+  .report-preview__header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .report-preview__header .report-downloads {
+    inline-size: 100%;
+  }
+
+  .report-preview__header .button {
+    flex: 1;
+  }
+
   .app-shell__workarea > main {
     padding: var(--space-7);
   }

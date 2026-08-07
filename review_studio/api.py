@@ -25,7 +25,12 @@ from starlette.types import Receive, Scope, Send
 from review_studio import __version__
 from review_studio.action_preview import build_action_preview
 from review_studio.ai_context import build_ai_context, collect_action_evidence
-from review_studio.artifacts import render_review_markdown, save_workspace_copy, write_artifact
+from review_studio.artifacts import (
+    render_evidence_markdown,
+    render_review_markdown,
+    save_workspace_copy,
+    write_artifact,
+)
 from review_studio.database import Database
 from review_studio.handlers.dispatch import execute_action
 from review_studio.handlers.models import ActionRequest, HandlerSucceeded
@@ -132,7 +137,12 @@ def register_workspace_routes(application: FastAPI, root: Path, jobs: JobService
     application.add_api_route("/robots.txt", _robots, methods=["GET"], include_in_schema=False)
     application.add_api_route("/api/health", _health, methods=["GET"])
     application.add_api_route("/api/workspaces/current", _current_workspace, methods=["GET"])
-    application.add_api_route("/api/actions", _actions, methods=["GET"])
+    application.add_api_route(
+        "/api/actions",
+        _actions,
+        methods=["GET"],
+        response_model_exclude_none=True,
+    )
     application.add_api_route(
         "/api/actions/{action_id}/preview",
         _action_preview,
@@ -358,9 +368,7 @@ def register_ai_routes(application: FastAPI, database: Database, root: Path) -> 
     async def _preview(payload: AIContextPreviewRequest) -> AIContextPreviewResponse:
         if payload.action_id not in AI_ENRICHABLE_ACTIONS:
             raise HTTPException(status_code=422, detail="Action does not support AI enhancement")
-        evidence = await run_sync(
-            collect_action_evidence, root, payload.input, payload.action_id
-        )
+        evidence = await run_sync(collect_action_evidence, root, payload.input, payload.action_id)
         outcome = await run_sync(
             execute_action,
             ActionRequest(
@@ -375,11 +383,7 @@ def register_ai_routes(application: FastAPI, database: Database, root: Path) -> 
         providers = await database.list_providers()
         requested = payload.input.get("providerId")
         provider = next(
-            (
-                item
-                for item in providers
-                if isinstance(requested, str) and item.id == requested
-            ),
+            (item for item in providers if isinstance(requested, str) and item.id == requested),
             next((item for item in providers if item.is_default), None),
         )
         model_override = payload.input.get("model")
@@ -400,18 +404,14 @@ def register_ai_routes(application: FastAPI, database: Database, root: Path) -> 
                 if isinstance(model_override, str) and model_override.strip()
                 else (provider.model if provider is not None else None)
             ),
-            endpoint_host=(
-                urlparse(provider.endpoint).hostname if provider is not None else None
-            ),
+            endpoint_host=(urlparse(provider.endpoint).hostname if provider is not None else None),
             privacy_boundary=(
                 "Only the listed, bounded, secret-redacted context is eligible for the "
                 "configured provider request. Repository text is treated as untrusted data."
             ),
         )
 
-    async def _usage(
-        limit: int = 100, cursor: str | None = None
-    ) -> AIUsagePageResponse:
+    async def _usage(limit: int = 100, cursor: str | None = None) -> AIUsagePageResponse:
         bounded_limit = max(1, min(limit, 100))
         items, has_more = await database.page_ai_usage(
             limit=bounded_limit, after=_decode_job_cursor(cursor)
@@ -486,9 +486,7 @@ def register_review_routes(  # noqa: C901, PLR0915
             raise HTTPException(status_code=404, detail="Finding not found")
         return finding
 
-    async def _patch_draft(
-        review_id: str, payload: ReviewDraftPatchRequest
-    ) -> ReviewDraftResponse:
+    async def _patch_draft(review_id: str, payload: ReviewDraftPatchRequest) -> ReviewDraftResponse:
         try:
             _ = await _get_review(review_id)
             return await database.save_draft(review_id, payload)
@@ -506,12 +504,17 @@ def register_review_routes(  # noqa: C901, PLR0915
 
     async def _create_review_file(review_id: str, payload: ReviewFileRequest) -> ArtifactResponse:
         review = await _get_review(review_id)
-        markdown = render_review_markdown(review)
+        markdown = (
+            render_review_markdown(review)
+            if payload.variant == "human"
+            else render_evidence_markdown(review)
+        )
+        variant_prefix = "evidence-" if payload.variant == "evidence" else ""
         artifact = write_artifact(
             artifact_root,
             job_id=review.job_id,
             review_id=review.id,
-            name=f"review-studio-review-{review.head_revision[:7]}.md",
+            name=f"review-studio-{variant_prefix}review-{review.head_revision[:7]}.md",
             media_type="text/markdown",
             content=markdown,
         )
@@ -522,12 +525,17 @@ def register_review_routes(  # noqa: C901, PLR0915
             workspace_path = str(workspace_copy.relative_to(workspace_root))
         _ = await jobs.record_completed_write(
             "pr.create_review_file",
-            {"reviewId": review.id, "saveToWorkspace": payload.save_to_workspace},
+            {
+                "reviewId": review.id,
+                "saveToWorkspace": payload.save_to_workspace,
+                "variant": payload.variant,
+            },
             {
                 "artifactId": artifact.id,
                 "artifactSha256": artifact.sha256,
                 "workspacePath": workspace_path,
             },
+            report_artifact=artifact,
         )
         return artifact
 

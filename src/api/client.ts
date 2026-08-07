@@ -9,6 +9,7 @@ import type {
   PersistedReview,
   ReviewDraft,
   ReviewComparison,
+  ReviewExportVariant,
   ProviderConfig,
   AIContextPreview,
   AIUsagePage,
@@ -195,10 +196,16 @@ export const api = {
     }), reviewFindingSchema);
   },
 
-  async createReviewFile(reviewId: string, saveToWorkspace: boolean) {
+  async createReviewFile(reviewId: string, saveToWorkspace: boolean, variant: ReviewExportVariant = 'human') {
     return parseResponse(await fetch(`/api/reviews/${encodeURIComponent(reviewId)}/review-file`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ saveToWorkspace }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ saveToWorkspace, variant }),
     }), artifactSchema);
+  },
+
+  async fetchArtifactText(artifactId: string): Promise<string> {
+    const response = await fetch(`/api/artifacts/${encodeURIComponent(artifactId)}/download`);
+    if (!response.ok) throw new Error(`Artifact download failed (${response.status}).`);
+    return response.text();
   },
 
   subscribeJobEvents(jobId: string, onEvent: (event: JobEvent) => void): () => void {
